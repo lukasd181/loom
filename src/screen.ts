@@ -46,12 +46,12 @@ const took = (ms: number): string => (ms < 1000 ? `${ms}ms` : ms < 60_000 ? `${(
 export const count = (n: number): string => (n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(2)}M`);
 const clock = (at: number): string => new Date(at).toTimeString().slice(0, 8);
 
-const STEPS: [Step, string][] = [["ticket", "Ticket"], ["build", "Build"], ["check", "Check"], ["hand over", "Hand over"]];
+const STEPS: [Step, string][] = [["ticket", "Ticket"], ["build", "Build"], ["check", "Check"], ["review", "Review"], ["hand over", "Hand over"]];
 type Paint = (code: number, text: string) => string;
 const [BOLD, DIM, RED, GREEN, YELLOW, CYAN, INVERSE] = [1, 2, 31, 32, 33, 36, 7] as const;
 
 /** The state of the last ticket: still going, or how it ended. */
-const ending = (v: View): "going" | "review" | "owner" | "later" | "stopped" => {
+const ending = (v: View): "going" | "merged" | "review" | "owner" | "later" | "stopped" => {
   const { now, past } = v.state!;
   const last = past[0];
   if (last && now && last.number === now.number && last.at >= now.startedAt) return last.how;
@@ -62,7 +62,7 @@ function pipeline(v: View, now: Now, w: number, paint: Paint): string[] {
   const at = STEPS.findIndex(([s]) => s === now.step);
   const how = ending(v);
   const parts = STEPS.map(([, name], i) => {
-    if (how === "review" || i < at) return paint(GREEN, `[✓ ${name}]`);
+    if (how === "review" || how === "merged" || i < at) return paint(GREEN, `[✓ ${name}]`);
     if (i > at) return paint(DIM, `[○ ${name}]`);
     if (how === "going") return paint(CYAN, `[● ${name}]`);
     return how === "owner" ? paint(YELLOW, `[▲ ${name}]`) : paint(DIM, `[■ ${name}]`);
@@ -70,11 +70,11 @@ function pipeline(v: View, now: Now, w: number, paint: Paint): string[] {
   const stop = v.state!.past[0];
   const until = how === "going" ? v.now : how === "stopped" ? (v.state!.endedAt ?? v.now) : stop!.at;
   const facts = [
-    how === "going" ? `Step ${at + 1} of ${STEPS.length}` : { review: "Finished", owner: "Needs you", later: "Put back for later", stopped: "Stopped" }[how],
+    how === "going" ? `Step ${at + 1} of ${STEPS.length}` : { merged: "Merged", review: "Finished", owner: "Needs you", later: "Put back for later", stopped: "Stopped" }[how],
     `Time ${time(until - now.startedAt)}`,
     now.round > 1 ? `Fixing, round ${now.round - 1} of ${now.rounds - 1}` : "First try",
   ];
-  const line = parts.join(paint(DIM, w > 66 ? " ──▶ " : "─"));
+  const line = parts.join(paint(DIM, w > 76 ? " ──▶ " : "─"));
   return [center(line, w), "", center(facts.join("      "), w)];
 }
 
@@ -96,17 +96,19 @@ function cards(v: View): Card[] {
     : { title: "Builder", mark: how === "stopped" ? "■" : "✓", status: how === "stopped" ? "STOPPED" : "DONE", tint: how === "stopped" ? DIM : GREEN, lines: [`${tools.length} tool calls`] };
   if (now?.agent) builder.lines.push(now.agent, `Tokens ${count(now.tokens)} (limit $${now.allowed.toFixed(2)})`);
 
-  const check: Card = { title: "Checks", mark: "○", status: "WAITING", tint: DIM, lines: [going ? "For the builder" : "Nothing to check"] };
+  const check: Card = { title: "Checks & review", mark: "○", status: "WAITING", tint: DIM, lines: [going ? "For the builder" : "Nothing to check"] };
   if (going && now?.step === "check") Object.assign(check, { mark: "●", status: "WORKING", tint: CYAN, lines: [busy?.name ?? "Setting up"] });
+  else if (going && now?.step === "review") Object.assign(check, { mark: "●", status: "WORKING", tint: CYAN, lines: ["A fresh agent reads it"] });
   else if (checks.length && now?.step !== "build") Object.assign(check, bad ? { mark: "✗", status: "FAILED", tint: RED, lines: ["See the messages"] } : { mark: "✓", status: "DONE", tint: GREEN, lines: ["All passed"] });
   if (checks.length) check.lines.push(`${good} passed${bad ? `, ${bad} failed` : ""}`);
-  check.lines.push("A program, not an AI");
+  if (now?.step !== "review" || !going) check.lines.push("Run by loom, not by an AI");
 
   const first = needs[0];
   const others = v.state!.waiting.filter((t) => t.number !== now?.number).length;
   const you: Card = first
     ? { title: "You", mark: "▲", status: "NEEDS YOU", tint: YELLOW, lines: [`#${first.number} ${first.title}`, `Answer in ${first.where}`, needs.length > 1 ? `and ${needs.length - 1} more` : ""] }
-    : how === "review" ? { title: "You", mark: "▲", status: "HAVE A LOOK", tint: YELLOW, lines: [`#${now!.number} is finished`, v.state!.past[0]!.text.split("\n")[0]!, "Merge it if you like it"] }
+    : how === "review" ? { title: "You", mark: "▲", status: "HAVE A LOOK", tint: YELLOW, lines: [`#${now!.number} is finished`, v.state!.past[0]!.text.split("\n")[0]!, v.state!.past[0]!.text.split("\n").find((l) => l.startsWith("Waits for you")) ?? "Merge it if you like it"] }
+    : how === "merged" ? { title: "You", mark: "✓", status: "NOTHING TO DO", tint: GREEN, lines: [`#${now!.number} is merged`, others ? `${others} more ticket(s) ready` : "", ""] }
     : { title: "You", mark: "✓", status: "NOTHING TO DO", tint: DIM, lines: [others ? `${others} more ticket(s) ready` : "No other ticket is ready", "", ""] };
   return [builder, check, you];
 }
@@ -211,10 +213,11 @@ export function brief(v: View): string {
     if (last) lines.push(`     now: ${cut(clean(last.kind === "tool" ? `${last.name} ${last.detail}` : last.name), 100)}`);
   }
   if (state.now && ending(v) === "stopped") lines.push(`  #${state.now.number} ${clean(state.now.title)}: stopped before it was finished, so it starts over next time`);
-  for (const p of state.past.slice(0, 5)) lines.push(`  #${p.number} ${clean(p.title)}: ${{ review: "ready for you to look at", owner: "needs you", later: "put back for later" }[p.how]}\n     ${clean(p.text.split("\n")[0]!)}`);
+  for (const p of state.past.slice(0, 5)) lines.push(`  #${p.number} ${clean(p.title)}: ${{ merged: "merged by loom", review: "ready for you to look at", owner: "needs you", later: "put back for later" }[p.how]}\n     ${clean(p.text.split("\n")[0]!)}`);
   const told = new Set(state.past.map((p) => p.number));
   for (const n of state.needs.filter((x) => !told.has(x.number))) lines.push(`  #${n.number} ${clean(n.title)}: needs you, see ${n.where}`);
   const others = state.waiting.filter((t) => t.number !== state.now?.number || state.past[0]?.number === t.number);
+  if (state.release) lines.push(`  Everything is merged. Ready for main: ${clean(state.release.url)}`);
   if (others.length) lines.push(`  Ready to build: ${others.map((t) => `#${t.number}`).join(", ")}`);
   lines.push(`Today: about $${v.usdToday.toFixed(2)}, ${count(v.tokensToday)} tokens.`);
   return lines.join("\n");

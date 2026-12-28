@@ -3,18 +3,20 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { agentNamed } from "./agents/index.ts";
+import { agentNamed, installed } from "./agents/index.ts";
 import { docker, local, stopBoxes, type Box } from "./box.ts";
 import { readConfig } from "./config.ts";
 import { github, LABELS, type Tracker } from "./github.ts";
 import { hasTickets, localTickets } from "./local.ts";
 import { readLog, readState, Recorder, type Board } from "./live.ts";
 import { buildTicket, type Factory } from "./pipeline.ts";
+import { Numbers } from "./numbers.ts";
 import { Project, workPath } from "./project.ts";
 import { Spend } from "./spend.ts";
 import { brief } from "./screen.ts";
 import { Stop, run } from "./system.ts";
 import { useOwnTools } from "./signin.ts";
+import { Crew } from "./team.ts";
 import { makeTryout } from "./try.ts";
 import { session, type Engine } from "./session.ts";
 import { look, watch, type Look } from "./watch.ts";
@@ -96,10 +98,11 @@ async function runTickets({ tracker, url }: Here, box: Box, only: number | undef
     const awake = process.platform === "darwin" ? spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }).on("error", () => {}) : null;
     let how;
     try { how = await buildTicket(factory, n); } finally { awake?.kill(); }
-    live.board(await boardOf(tracker)); if (how !== "later") tellOwner(n, how);
+    live.board(await boardOf(tracker)); if (how === "review" || how === "owner") tellOwner(how === "review" ? `Ticket ${n} is ready for you to look at.` : `Ticket ${n} needs you.`);
     return how;
   };
   if (only !== undefined) { await build(only); return; }
+  let changed = true;
   for (;;) {
     const later = new Set<number>();
     let putBack = false;
@@ -110,7 +113,16 @@ async function runTickets({ tracker, url }: Here, box: Box, only: number | undef
       if (next === undefined) break;
       const { waitsFor } = await tracker.ticket(next);
       if ((await Promise.all(waitsFor.map((n) => tracker.ticket(n)))).some((t) => t.open)) { later.add(next); continue; }
+      changed = true;
       if ((await build(next)) === "later") { later.add(next); putBack = true; }
+    }
+    if (changed && !(await tracker.waiting("ready", "working", "review", "owner")).length) {
+      // Nothing is open any more: what is on develop can go to main. Only the owner merges that.
+      changed = false;
+      const numbers = new Numbers(HOME);
+      const merged = numbers.sinceRelease(tracker.repo);
+      const url = await tracker.release("develop", [...(merged.length ? ["Try these before you merge:\n", ...merged.map((t) => `- [ ] ${t.title} (#${t.number})`), ""] : []), "Merge it with \"Create a merge commit\", so that both branches stay in step."].join("\n"));
+      if (url) { live.release(url); numbers.add({ kind: "release", repo: tracker.repo, url }); tellOwner("Everything is merged. Have a look at the release."); }
     }
     if (!keepLooking) { live.note(later.size ? `Nothing more to do now. ${later.size} ticket(s) wait.` : `No tickets labeled "${LABELS.ready[0]}".`); return; }
     await new Promise((r) => setTimeout(r, putBack ? 5 * 60_000 : 30_000));
@@ -123,9 +135,8 @@ async function boardOf(tracker: Tracker): Promise<Board> {
   return { waiting: ready.map(({ number, title }) => ({ number, title })), needs: owner.map(({ number, title, url }) => ({ number, title, where: url.replace(/^.*\/(tickets\/)/, "$1") })) };
 }
 
-function tellOwner(ticket: number, how: "review" | "owner"): void {
+function tellOwner(text: string): void {
   if (process.platform !== "darwin") return;
-  const text = how === "review" ? `Ticket ${ticket} is ready for you to look at.` : `Ticket ${ticket} needs you.`;
   void run(["osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Loom"', "-e", "end run", text]);
 }
 
@@ -159,7 +170,7 @@ const engine: Engine = {
   async start(p) {
     const { on, said } = await inBackground(["run", "--keep-looking", ...(p.onGitHub ? ["--repo", p.tracker.repo] : [])], p.dir);
     if (on === null) return said;
-    return `Building in the background${on ? `: ${on}` : ""}.\n/watch shows it live. Loom says here when something is ready for you, and starts the next ticket after you merge.`;
+    return `Building in the background${on ? `: ${on}` : ""}.\n/watch shows it live. Loom merges safe tickets itself and tells you here when something waits for you.`;
   },
   watch: async (p) => watch(lookAt(p), stop),
   status: async (p) => brief(await look(lookAt(p), { cols: 100, rows: 40, tab: 0, scroll: 0, color: false })),
@@ -187,7 +198,6 @@ async function doctor({ tracker, url }: Here, box: Box): Promise<void> {
   if (box.contained) line(await works("docker", "info"), "Docker is running", "Install and start Docker Desktop: https://www.docker.com/products/docker-desktop");
   if (url.startsWith("https:")) line(await works("gh", "auth", "status"), "GitHub CLI is signed in", "Install it from https://cli.github.com, then run: gh auth login");
   const project = new Project(workPath(HOME, tracker.repo, "repo.git"), url);
-  let agent = agentNamed("claude");
   try {
     await project.update();
     const main = (await project.commit("develop")) ?? (await project.commit("main")) ?? (await project.commit("master"));
@@ -195,16 +205,20 @@ async function doctor({ tracker, url }: Here, box: Box): Promise<void> {
     line(Boolean(text), `${name} has a loom.json`, "Add one. {} is enough to start with.");
     if (text) {
       const config = readConfig(text);
-      agent = agentNamed(config.agent);
+      if (config.agent !== "auto") agentNamed(config.agent);
       line((await project.commit(config.base)) !== null, `${name} has a ${config.base} branch`, `Create it: git branch ${config.base}`);
     }
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
     line(false, `${name} can be read`, e.message);
   }
-  const signedIn = agent.login.some((n) => process.env[n]);
-  if (box.ownLogin) line(signedIn || (await agent.signedIn()), `${agent.name} is installed and signed in`, `Start ${agent.name} once in a terminal and sign in.`);
-  else line(signedIn, `${agent.name} can sign in`, agent.loginHelp);
+  for (const id of Object.keys(new Crew(HOME).team().tools)) {
+    const agent = agentNamed(id);
+    if (!box.ownLogin) { line(agent.login.some((n) => process.env[n]), `${agent.name} can sign in`, agent.loginHelp); continue; }
+    const there = await installed(agent);
+    const state = there ? await agent.check() : { ok: false, problem: "not installed" };
+    line(state.ok, `${agent.name} is installed and signed in`, `It is ${state.problem}. ${there ? agent.loginHelp : `Start loom and type: /team ${id}`}`);
+  }
   const used = new Spend(HOME).day();
   console.log(`\nUsed today: about $${used.usd.toFixed(2)}, ${used.tokens.toLocaleString("en-US")} tokens.`);
   if (failed) throw new Stop("Fix the FAIL lines first.");

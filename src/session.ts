@@ -5,15 +5,17 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { agentNamed } from "./agents/index.ts";
+import { agentNamed, agents, installed, type Agent } from "./agents/index.ts";
 import { local } from "./box.ts";
-import { DEFAULTS } from "./config.ts";
-import { plan as makePlan, readPlan, reply, type Mind, type Plan, type Reply, type Stack, type Turn } from "./lead.ts";
+import type { Mind } from "./ask.ts";
+import { plan as makePlan, readPlan, reply, type Plan, type Reply, type Stack, type Turn } from "./lead.ts";
 import { readState } from "./live.ts";
 import { addTickets, freeName, getCopy, link, newProject, protect, readProject, repoName, settle, whichProject, writeTests, type Linked, type Rules } from "./make.ts";
+import { Numbers, summary } from "./numbers.ts";
 import { clean, width } from "./screen.ts";
 import { newestRepos, signIn, signOut, type Desk } from "./signin.ts";
 import { Stop, run, stopRuns } from "./system.ts";
+import { change, Crew, ROLES, type Role } from "./team.ts";
 
 export interface Engine {
   home: string;
@@ -28,7 +30,7 @@ export interface Engine {
   watch(p: Linked | null): Promise<void>;
   status(p: Linked | null): Promise<string>;
 }
-interface Saved { turns: Turn[]; stack: Stack | null; plan?: Plan | null }
+interface Saved { turns: Turn[]; stack: Stack | null; plan?: Plan | null; ideaAt?: number; minutes?: number }
 
 const HELP = `Type an idea, a question or an answer. Or one of these:
 
@@ -42,6 +44,9 @@ const HELP = `Type an idea, a question or an answer. Or one of these:
   /stop          stop building. An unfinished ticket starts over next time
   /login         connect your GitHub account
   /logout        disconnect it
+  /team          which AI does what. /team codex adds one, /team build codex puts it on a job, /team auto resets
+  /bad <ticket>  a ticket that loom merged has a problem. Changes like it wait for you from now on
+  /numbers       whether loom saves you time
   /new           forget this conversation and start with a new idea
   /exit          leave. Building goes on without you`;
 
@@ -78,8 +83,15 @@ export async function session(engine: Engine, first: string | null): Promise<voi
     rl.on("close", () => { if (!resting) { ended = true; wake?.(); } });
   };
   let resting = false;
+  let minutes = 0;
   const next = async (): Promise<string | null> => {
-    if (!typed.length && !ended) { rl.prompt(true); await new Promise<void>((r) => { wake = r; }); wake = null; }
+    if (!typed.length && !ended) {
+      const began = Date.now();
+      rl.prompt(true);
+      await new Promise<void>((r) => { wake = r; });
+      wake = null;
+      minutes += Math.min(5, (Date.now() - began) / 60_000); // longer than that, and you were probably doing something else
+    }
     return typed.shift() ?? null;
   };
   const wrap = (text: string, indent = "  "): string => {
@@ -127,15 +139,19 @@ export async function session(engine: Engine, first: string | null): Promise<voi
   let rules = null as Rules | null;
   /** A repo the owner made for this, with nothing in it yet. */
   let target = null as Linked | null;
-  const mind: Mind = { box: local, home: engine.home, agent: DEFAULTS.agent };
-  const remember = () => { mkdirSync(engine.home, { recursive: true, mode: 0o700 }); writeFileSync(file, JSON.stringify({ turns, stack, plan } satisfies Saved), { mode: 0o600 }); };
-  const forget = () => { [turns, stack, last, plan] = [[], null, null, null]; rmSync(file, { force: true }); };
+  let ideaAt = 0;
+  const mind: Mind = { box: local, home: engine.home };
+  const crew = new Crew(engine.home);
+  const numbers = new Numbers(engine.home);
+  const names = () => Object.keys(crew.team().tools).map((id) => agentNamed(id).name).join(" and ");
+  const remember = () => { mkdirSync(engine.home, { recursive: true, mode: 0o700 }); writeFileSync(file, JSON.stringify({ turns, stack, plan, ideaAt, minutes } satisfies Saved), { mode: 0o600 }); };
+  const forget = () => { [turns, stack, last, plan, ideaAt, minutes] = [[], null, null, null, 0, 0]; rmSync(file, { force: true }); };
 
   const connect = async (p: Linked, how: "linked" | "ours" | "again" = "linked") => {
     const { folder, rules: found } = await slow("reading the project", () => readProject(engine.home, p));
     if (linked && linked.tracker.repo !== p.tracker.repo) forget(); // that talk was about another project
     target = null;
-    [linked, rules, mind.folder, mind.agent] = [p, found, folder, found.config.agent];
+    [linked, rules, mind.folder] = [p, found, folder];
     if (how !== "linked") return;
     say(`  ${green("●")} Working on ${bold(p.onGitHub ? p.tracker.repo : p.dir)}`);
     if (p.onGitHub) say(dim(`    your copy: ${p.dir}`));
@@ -164,7 +180,7 @@ export async function session(engine: Engine, first: string | null): Promise<voi
       return;
     }
     if (p.private && !known().includes(p.tracker.repo)) {
-      if (!(await ask(`${p.tracker.repo} is private. To work on it, ${agentNamed(mind.agent).name} reads its code, so that code leaves this computer. Go on?`))) throw new Stop("Not linked.");
+      if (!(await ask(`${p.tracker.repo} is private. To work on it, ${names()} will read its code, so that code leaves this computer. Go on?`))) throw new Stop("Not linked.");
       allow(p.tracker.repo);
     }
     const planned = Boolean(plan);
@@ -216,6 +232,7 @@ export async function session(engine: Engine, first: string | null): Promise<voi
   const talk = async (text: string) => {
     const fresh = !turns.length;
     if (fresh && linked) await connect(linked, "again"); // the code may have changed
+    if (fresh) ideaAt = Date.now();
     const before = turns.length;
     turns.push({ who: "owner", text });
     let r: Reply;
@@ -265,12 +282,13 @@ export async function session(engine: Engine, first: string | null): Promise<voi
     if (engine.running() && engine.project() !== linked?.tracker.repo) throw new Stop("Loom is still at work on another project. Type /stop first, and then answer again. Your plan is kept.");
     if (linked) {
       const [p, r] = [linked, rules!];
-      const { numbers, pull } = await slow("writing the pass/fail tests", async () => {
+      const { numbers: made, pull } = await slow("writing the pass/fail tests", async () => {
         const tests = await writeTests(engine.home, p, r, wanted, step);
         step("making the tickets");
         return addTickets(engine.home, p, r, wanted, tests);
       });
-      say(`  ${green("✓")} ${numbers.length === 1 ? "Ticket" : "Tickets"} ${numbers.map((n) => `#${n}`).join(", ")}`);
+      numbers.add({ kind: "planned", repo: p.tracker.repo, numbers: made, ideaAt, minutes });
+      say(`  ${green("✓")} ${made.length === 1 ? "Ticket" : "Tickets"} ${made.map((n) => `#${n}`).join(", ")}`);
       forget();
       if (pull) { say(yellow(wrap(`GitHub wants a pull request for the tests. Merge this one first: ${pull}`))); say("  Then type /run."); return; }
       await start(p);
@@ -291,7 +309,8 @@ export async function session(engine: Engine, first: string | null): Promise<voi
       let p: Linked;
       try {
         p = await settle(draft, dir, repo, into?.blank);
-        await addTickets(engine.home, p, r, wanted, tests);
+        const { numbers: made } = await addTickets(engine.home, p, r, wanted, tests);
+        numbers.add({ kind: "planned", repo: p.tracker.repo, numbers: made, ideaAt, minutes });
       } catch (e) {
         throw new Stop(`${(e as Error).message}\nThe project was only partly made. To try again, delete the folder ${dir}${repo && !into ? ` and, if it is there, the repo https://github.com/${repo}` : ""}.`);
       }
@@ -308,6 +327,70 @@ export async function session(engine: Engine, first: string | null): Promise<voi
   const start = async (p: Linked) => {
     if (engine.running()) { say("\n  Loom is already at work here and picks this up by itself. See it with /watch"); return; }
     say(`\n${wrap(await slow("starting", () => engine.start(p)))}`); };
+
+  // ---- the team ----
+  const showTeam = () => {
+    const { tools } = crew.team();
+    say(`\n  ${bold("Your team")}`);
+    const builder = crew.rank("build")[0]?.agent.id;
+    for (const role of Object.keys(ROLES) as Role[]) {
+      const pick = crew.rank(role, { ...(builder ? { wrote: builder } : {}) })[0];
+      const how = !pick ? "" : role === "review" ? (pick.agent.id === builder ? "a fresh session" : "never the one that built it") : "";
+      say(`  ${ROLES[role].padEnd(27)} ${pick ? `${pick.agent.name}${dim([pick.model, how].filter(Boolean).map((x) => `, ${x}`).join(""))}` : yellow("everyone is at their limit")}`);
+    }
+    for (const id of Object.keys(tools)) if (crew.limitedUntil(id)) say(yellow(`  ${agentNamed(id).name} is at its limit until about ${new Date(crew.limitedUntil(id)).toTimeString().slice(0, 5)}.`));
+    if (new Set(Object.keys(tools).map((id) => agentNamed(id).company)).size === 1) say(dim(wrap(`One company's AI builds and reviews now. With a second one, they check each other: ${Object.keys(agents).filter((id) => !(id in tools)).map((id) => `/team ${id}`).join(" or ")}`)));
+  };
+  const price = async (agent: Agent, told?: number): Promise<number> => {
+    if (told !== undefined) { say(`  ${green("✓")} ${agent.name} ${dim(`$${told} a month`)}`); return told; }
+    say(`  ${green("✓")} ${agent.name}. What do you pay for it a month, in dollars? ${dim("0 if it is free")}`);
+    const answer = (await next())?.match(/\d+/)?.[0];
+    if (answer === undefined) say(dim(`  Loom counts it as $20. Change it with: /team ${agent.id} <dollars>`));
+    return answer === undefined ? 20 : Number(answer);
+  };
+  /** Adds a tool, installing it and signing in when needed. */
+  const hire = async (id: string) => {
+    if (!(id in agents)) throw new Stop(`Loom does not know "${id}". It knows: ${Object.keys(agents).join(", ")}. For example: /team codex`);
+    const agent = agentNamed(id);
+    if (!(await installed(agent))) {
+      if (!(await ask(`${agent.name} is not on this computer. Install it with "${agent.install.argv.join(" ")}"?`))) throw new Stop("Nothing was installed.");
+      await slow(`installing ${agent.name}`, async () => { const r = await run(agent.install.argv); if (!r.ok) throw new Stop(`It could not be installed: ${(r.err || r.out).trim().slice(-400)}`); });
+    }
+    let state = await agent.check();
+    if (!state.ok && state.problem === "not signed in") {
+      await slow("waiting for you to sign in, in your browser", (note) => run(agent.signIn, { timeoutMs: 10 * 60_000, onErrLine: (l) => { if (l.includes("https://")) note(`  ${clean(l).trim()}`); }, onLine: (l) => { if (l.includes("https://")) note(`  ${clean(l).trim()}`); } }));
+      state = await agent.check();
+    }
+    if (!state.ok) throw new Stop(`${agent.name} can't be used: it is ${state.problem}. ${agent.loginHelp}`);
+    const team = crew.known() ? crew.team() : { tools: {}, choice: {} };
+    crew.save({ ...team, tools: { ...team.tools, [id]: await price(agent, state.plan) } });
+    say(dim(wrap(`${agent.name} now also reads the code of the projects you work on.`)));
+  };
+  /** The first time: which tools are here? */
+  const meet = async () => {
+    const found = await slow("looking for your AI tools", async () => (await Promise.all(Object.values(agents).map(async (agent) => ({ agent, state: (await installed(agent)) ? await agent.check() : null })))));
+    const tools: Record<string, number> = {};
+    for (const { agent, state } of found) {
+      if (state?.ok) tools[agent.id] = await price(agent, state.plan);
+      else say(dim(wrap(`${agent.name}: ${state ? state.problem : "not on this computer"}`)));
+    }
+    if (!Object.keys(tools).length) { say(yellow(wrap(`Loom needs at least one AI tool. Set one up with ${Object.keys(agents).map((id) => `/team ${id}`).join(" or ")}`))); return; }
+    crew.save({ tools, choice: {} });
+    showTeam();
+    say();
+  };
+
+  const bad = async ([number, ...what]: string[]) => {
+    if (!linked) throw new Stop("Link the project first: /link");
+    const n = Number(number?.replace("#", ""));
+    const repo = linked.tracker.repo;
+    const ticket = numbers.all(repo).findLast((f) => f.kind === "ticket" && f.number === n && f.how === "merged");
+    if (!ticket || ticket.kind !== "ticket") throw new Stop("Say which ticket it was, for example: /bad 4. It has to be one that loom merged.");
+    numbers.add({ kind: "bad", repo, number: n });
+    say(wrap(`Noted. From now on, changes to these files wait for you: ${ticket.files.join(", ")}`));
+    if (what.length) await talk(`Ticket #${n}, "${ticket.title}", was merged but has a problem: ${what.join(" ")}`);
+    else say("  What is wrong with it? Tell loom, and it makes a ticket to fix it.");
+  };
 
   const command = async (text: string): Promise<boolean> => {
     const [name, ...rest] = text.slice(1).trim().split(/\s+/);
@@ -326,7 +409,14 @@ export async function session(engine: Engine, first: string | null): Promise<voi
       try { await engine.watch(linked); } finally { resting = false; open(); }
     } else if (name === "status") say(wrap(await engine.status(linked)));
     else if (name === "stop") { const was = engine.running(); if (was) await slow("stopping", engine.stop); say(was ? "  Stopped. An unfinished ticket starts over next time." : "  Nothing is being built."); }
-    else if (name === "new") { forget(); [linked, rules, target] = [null, null, null]; delete mind.folder; mind.agent = DEFAULTS.agent; say("  What do you want to build?"); }
+    else if (name === "new") { forget(); [linked, rules, target] = [null, null, null]; delete mind.folder; say("  What do you want to build?"); }
+    else if (name === "team") {
+      const said = change(crew, rest);
+      if (said) say(`  ${said}`);
+      else if (rest.length) await hire(rest[0]!);
+      showTeam();
+    } else if (name === "bad") await bad(rest);
+    else if (name === "numbers") say(wrap(summary(numbers.all())));
     else if (name === "help") say(HELP);
     else throw new Stop(`Loom does not know /${name}. Type /help to see what there is.`);
     return true;
@@ -334,12 +424,14 @@ export async function session(engine: Engine, first: string | null): Promise<voi
 
   // ---- the loop ----
   open();
-  say(`\n  ${bold(cyan("loom"))}  ${dim(`thinks with ${agentNamed(mind.agent).name}`)}\n`);
+  say(`\n  ${bold(cyan("loom"))}  ${dim("type /help for everything it can do")}\n`);
+  if (!crew.known()) await meet();
   if (first !== null) { try { await (first ? linkTo(first) : pick()); } catch (e) { if (!(e instanceof Stop)) throw e; say(yellow(wrap(e.message))); } }
   if (!linked && existsSync(file)) {
     try {
       const old = JSON.parse(readFileSync(file, "utf8")) as Saved;
       if (old.turns.length) { ({ turns, stack } = old);
+        [ideaAt, minutes] = [old.ideaAt ?? Date.now(), old.minutes ?? 0];
         const end = turns.at(-1)!.text;
         plan = old.plan ?? (end.startsWith("The plan:") ? readPlan(end) : null);
         say(wrap(`You were talking about: ${clean(turns[0]!.text).slice(0, 80)}\n${plan ? "Your plan is still here: /plan. Or type /new." : "Go on where you left off, or type /new."}`)); }
@@ -348,17 +440,30 @@ export async function session(engine: Engine, first: string | null): Promise<voi
   if (!turns.length && !linked && !target) say(`  What do you want to build? ${dim("Or /link one of your GitHub repos. /help shows the rest.")}`);
 
   let seen = readState(engine.home)?.past[0]?.at ?? 0;
+  let released = readState(engine.home)?.release?.at ?? 0;
   let was = engine.running();
   const news = setInterval(() => {
     if (busy || resting) return;
     const ended = was && !engine.running() && engine.problem();
     was = engine.running();
     if (ended) { if (tty) stdout.write("\r\x1b[K"); say(yellow(wrap(`Building has stopped: ${ended}`))); rl.prompt(true); }
+    const release = readState(engine.home)?.release;
+    if (release && release.at > released) {
+      released = release.at;
+      if (tty) stdout.write("\r\x1b[K");
+      say(`  ${green("★")} Everything is merged. Look at the release and merge it into main: ${clean(release.url)}`);
+      rl.prompt(true);
+    }
     const past = readState(engine.home)?.past.filter((p) => p.at > seen && p.how !== "later") ?? [];
     if (!past.length) return;
     seen = Math.max(...past.map((p) => p.at));
     if (tty) stdout.write("\r\x1b[K");
-    for (const p of past.reverse()) say(p.how === "review" ? `  ${green("●")} #${p.number} ${clean(p.title)} is ready for you: ${clean(p.text.split("\n")[0]!)}` : `  ${yellow("●")} #${p.number} ${clean(p.title)} needs you: ${clean(p.text.split("\n")[0]!)}`);
+    for (const p of past.reverse()) {
+      const [where = "", why] = p.text.split("\n").map(clean);
+      const what = `#${p.number} ${clean(p.title)}`;
+      say(p.how === "merged" ? `  ${green("✓")} ${what} is merged ${dim(where)}` : p.how === "review" ? `  ${green("●")} ${what} is ready for you: ${where}` : `  ${yellow("●")} ${what} needs you: ${where}`);
+      if (why && p.how !== "owner" && !/^ /.test(why)) say(yellow(wrap(why, "    ")));
+    }
     rl.prompt(true);
   }, 2000);
 

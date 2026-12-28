@@ -31,7 +31,8 @@ test("the agent gets the ticket, its limit and its login, and nothing else", asy
   assert.equal(call!.argv[call!.argv.indexOf("--max-budget-usd") + 1], "3.00");
   assert.equal(call!.env.CLAUDE_CODE_OAUTH_TOKEN, "token-for-the-agent");
   assert.equal(call!.env.MY_SECRET, undefined);
-  assert.ok(w.boxes.slice(1).every((b) => !b.secrets?.length), "checks never see the login");
+  const checks = w.boxes.slice(1).filter((b) => b.argv[0] !== "claude");
+  assert.ok(checks.every((b) => !b.secrets?.length), "checks never see the login");
   assert.ok(w.boxes.slice(2).every((b) => b.work !== w.boxes[0]!.work), "checks never use the agent's folder");
 });
 

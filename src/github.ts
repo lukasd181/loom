@@ -1,4 +1,5 @@
 // Where tickets live. This is the only part that talks to GitHub. Agents never do.
+import type { Project } from "./project.ts";
 import { Stop, run } from "./system.ts";
 
 export const LABELS = {
@@ -12,6 +13,8 @@ export type State = keyof typeof LABELS;
 const MARK = "<!-- automatic -->";
 
 export interface Ticket { number: number; title: string; body: string; url: string; comments: string[]; waitsFor: number[]; labels: string[]; open: boolean }
+/** `id` is for loom, `text` for people: a link, or how to look at a branch. */
+export interface Pull { id: string; text: string }
 export interface Tracker {
   repo: string;
   prepare(): Promise<void>;
@@ -24,7 +27,16 @@ export interface Tracker {
   create(title: string, body: string): Promise<number>;
   /** Closes tickets whose work the owner has merged, so that the ones waiting for them can start. */
   tidy(): Promise<void>;
-  openPull(p: { title: string; body: string; head: string; base: string }): Promise<string>;
+  openPull(p: { title: string; body: string; head: string; base: string }): Promise<Pull>;
+  close(ticket: Ticket): Promise<void>;
+  /** The checks GitHub runs on a commit. "none" when there are none. */
+  checks(sha: string, expected: boolean): Promise<"pass" | "fail" | "none">;
+  /** Merges exactly this commit. Returns the merge's commit, or null when it isn't possible. */
+  merge(pull: Pull, sha: string, base: string): Promise<string | null>;
+  /** Takes a merge back out of the base branch. */
+  undo(merged: string, base: string, project: Project, message: string): Promise<void>;
+  /** Proposes everything on the base branch for main. Returns the link when there is something new. */
+  release(base: string, body: string): Promise<string | null>;
 }
 
 interface Issue { number: number; title: string; body: string | null; state: string; html_url: string; labels: { name: string }[]; pull_request?: unknown }
@@ -74,6 +86,43 @@ export function github(repo: string): Tracker {
       const merged = (await api<{ merged_at: string | null; head: { ref: string } }[]>("/pulls?state=closed&sort=updated&direction=desc&per_page=100")).filter((p) => p.merged_at);
       for (const { number } of open) if (merged.some((p) => p.head.ref.startsWith(`ticket/${number}-`))) await api(`/issues/${number}`, "PATCH", { state: "closed" });
     },
-    async openPull(p) { return (await api<{ html_url: string }>("/pulls", "POST", p)).html_url; },
+    async openPull(p) { const { html_url: text, number } = await api<{ html_url: string; number: number }>("/pulls", "POST", p); return { id: String(number), text }; },
+    async close(ticket) {
+      const ours = new Set<string>(Object.values(LABELS).map(([name]) => name));
+      await api(`/issues/${ticket.number}/labels`, "PUT", { labels: ticket.labels.filter((l) => !ours.has(l)) });
+      await api(`/issues/${ticket.number}`, "PATCH", { state: "closed" });
+    },
+    async checks(sha, expected) {
+      const began = Date.now();
+      for (;;) {
+        const { check_runs: runs } = await api<{ check_runs: { status: string; conclusion: string | null }[] }>(`/commits/${sha}/check-runs?per_page=100`);
+        if (runs.some((r) => r.status === "completed" && !["success", "neutral", "skipped"].includes(r.conclusion ?? ""))) return "fail";
+        if (runs.length && runs.every((r) => r.status === "completed")) return "pass";
+        const waited = Date.now() - began;
+        if (!runs.length && (!expected || waited > 2 * 60_000)) return "none";
+        if (waited > 30 * 60_000) return "fail";
+        await new Promise((r) => setTimeout(r, 10_000));
+      }
+    },
+    async merge({ id }, sha, base) {
+      if ((await api<{ default_branch: string }>("")).default_branch === base) return null; // the main branch is the owner's, whatever it is called
+      // Repos can switch off some ways of merging.
+      for (const merge_method of ["squash", "merge", "rebase"]) {
+        const r = await run(["gh", "api", "--method", "PUT", `repos/${repo}/pulls/${id}/merge`, "--input", "-"], { input: JSON.stringify({ sha, merge_method }), timeoutMs: 60_000 });
+        if (r.ok) return (JSON.parse(r.out) as { sha: string }).sha;
+        if (!/405|not allowed/i.test(r.err + r.out)) return null;
+      }
+      return null;
+    },
+    async undo(merged, base, project, message) { await project.push(await project.undo(merged, message), base); },
+    async release(base, body) {
+      const { default_branch: main } = await api<{ default_branch: string }>("");
+      if (main === base) return null;
+      const tree = async (b: string) => (await api<{ commit: { tree: { sha: string } } }>(`/commits/${encodeURIComponent(b)}`)).commit.tree.sha;
+      const [a, b] = await Promise.all([tree(main), tree(base)]);
+      if (a === b) return null;
+      if ((await api<unknown[]>(`/pulls?state=open&base=${encodeURIComponent(main)}&head=${encodeURIComponent(`${repo.split("/")[0]}:${base}`)}`)).length) return null; // it grows by itself
+      return (await api<{ html_url: string }>("/pulls", "POST", { title: "Release", body, head: base, base: main })).html_url;
+    },
   };
 }

@@ -41,8 +41,9 @@ test("loom try --github, then loom run: a private repo, an issue, and a pull req
 
   const r = loom(p("tic-tac-toe"), "run", "--here");
   assert.equal(r.code, 0, r.text);
-  assert.match(r.text, /ready for you to look at: https:\/\/github\.com/, r.text);
+  assert.match(r.text, /merged: https:\/\/github\.com/, r.text);
   assert.equal(db().pulls[0]!.base, "develop");
   assert.match(db().pulls[0]!.body, /Passed: the ticket's pass\/fail test[\s\S]*Passed: npm run check[\s\S]*Passed: the new tests fail/);
-  assert.deepEqual(db().issues[0]!.labels, [{ name: "in review" }]);
+  assert.deepEqual(db().issues[0]!.labels, []);
+  assert.equal(db().pulls[1]!.base, "main", "the release waits for the owner");
 });

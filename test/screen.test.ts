@@ -24,8 +24,8 @@ const text = (v: View) => draw(v).join("\n");
 test("shows the ticket, the pipeline, each worker and what the agent did", () => {
   const t = text(view());
   assert.match(t, /LOOM │ #104 Add a login +│ Today ~\$0\.42 │ ● running/);
-  assert.match(t, /\[✓ Ticket\] ──▶ \[● Build\] ──▶ \[○ Check\] ──▶ \[○ Hand over\]/);
-  assert.match(t, /Step 2 of 4 +Time 1m 48s +First try/);
+  assert.match(t, /\[✓ Ticket\] ──▶ \[● Build\] ──▶ \[○ Check\] ──▶ \[○ Review\] ──▶ \[○ Hand over\]/);
+  assert.match(t, /Step 2 of 5 +Time 1m 48s +First try/);
   assert.match(t, /● WORKING[\s\S]*Bash npm test[\s\S]*Claude Code[\s\S]*Tokens 14\.2k \(limit \$3\.00\)/);
   assert.match(t, /> 10:41:01 \[PROMPT\] +You are building one ticket \(3 lines\)/);
   assert.match(t, /> 10:41:03 \[TOOL\] +Read +src\/money\.ts ──▶ ok \(120ms\)/);

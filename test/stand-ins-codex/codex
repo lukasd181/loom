@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+// Stands in for Codex: it can't commit, and it prints Codex's own events. CODEX is a JSON list with what to do each time.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+const a = process.argv.slice(2);
+if (a[0] === "--version") process.exit(0);
+if (a[0] === "login") { console.error("Logged in using ChatGPT"); process.exit(0); }
+const { CODEX, LOOM_OUT } = process.env;
+const calls = `${CODEX}.calls`;
+const past = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").length : 0;
+const prompt = readFileSync(0, "utf8");
+appendFileSync(calls, JSON.stringify({ argv: a, prompt }) + "\n");
+const plan = JSON.parse(readFileSync(CODEX, "utf8"));
+const step = plan[Math.min(past, plan.length - 1)];
+const live = (o) => console.log(JSON.stringify(o));
+live({ type: "thread.started", thread_id: "t" });
+if (step.limit) { live({ type: "turn.failed", error: { message: "You've hit your usage limit. Try again at 11:59 PM." } }); process.exit(1); }
+live({ type: "item.started", item: { id: "i1", type: "command_execution", command: "npm test", aggregated_output: "", exit_code: null, status: "in_progress" } });
+live({ type: "item.completed", item: { id: "i1", type: "command_execution", command: "npm test", aggregated_output: "ok", exit_code: 0, status: "completed" } });
+for (const [file, text] of Object.entries(step.write ?? {})) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); }
+if (step.write) writeFileSync(`${LOOM_OUT}/report.json`, JSON.stringify({ status: "done", summary: "Codex did it." }));
+live({ type: "item.completed", item: { id: "i2", type: "agent_message", text: JSON.stringify(step.answer ?? { say: "Fine.", findings: [], hold: "" }) } });
+live({ type: "turn.completed", usage: { input_tokens: 800, cached_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 0 } });

@@ -35,7 +35,8 @@ test("loom run builds the ready ticket of the tryout project", () => {
   git("init", "-q", "-b", "develop", p("app")); git("-C", p("app"), "add", "-A"); git("-C", p("app"), "commit", "-q", "-m", "start");
   git("clone", "-q", "--bare", p("app"), p("remote.git"));
   const issue = (number: number, labels: string[], more = {}) => ({ number, title: "Split a bill", body: "Split it.", state: "open", html_url: "", labels: labels.map((name) => ({ name })), said: [], comments: [], ...more });
-  writeFileSync(p("github"), JSON.stringify({ labels: [], pulls: [], issues: [
+  git("-C", p("remote.git"), "branch", "main", "develop");
+  writeFileSync(p("github"), JSON.stringify({ made: ["app"], labels: [], pulls: [], issues: [
     issue(1, ["bug", "ready"], { comments: [
       { body: "owner note", author_association: "OWNER", user: { login: "me" } },
       { body: "stranger note", author_association: "NONE", user: { login: "x" } },
@@ -59,12 +60,11 @@ test("loom run builds the ready ticket of the tryout project", () => {
 
   const done = loom("run", "--here");
   assert.equal(done.code, 0, done.text);
-  assert.match(done.text, /#1  building with Claude Code[\s\S]*#1  ready for you to look at: https/);
+  assert.match(done.text, /#1  building with Claude Code[\s\S]*#1  merged: https/);
   const db = JSON.parse(readFileSync(p("github"), "utf8")) as { pulls: { base: string; body: string }[]; issues: { labels: { name: string }[] }[] };
-  assert.equal(db.pulls.length, 1);
-  assert.equal(db.pulls[0]!.base, "develop");
+  assert.deepEqual(db.pulls.map((x) => x.base), ["develop", "main"]);
   assert.match(db.pulls[0]!.body, /Passed: npm run check/);
-  assert.deepEqual(db.issues.map((i) => i.labels.map((l) => l.name)), [["bug", "in review"], ["idea"]]);
+  assert.deepEqual(db.issues.map((i) => i.labels.map((l) => l.name)), [["bug"], ["idea"]]);
   const calls = readFileSync(p("calls"), "utf8").trim().split("\n");
   assert.equal(calls.length, 1);
   assert.ok(calls[0]!.includes("owner note") && !calls[0]!.includes("stranger note") && !calls[0]!.includes("loom note"));

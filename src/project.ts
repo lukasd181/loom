@@ -92,6 +92,20 @@ export class Project {
     return Array.from({ length: parts.length / 2 }, (_, i) => ({ status: parts[i * 2]!, path: parts[i * 2 + 1]! }));
   }
   diff(base: string, head: string): Promise<string> { return this.git("diff", "--no-color", "--no-ext-diff", "--no-textconv", base, head); }
+  /** Added and removed lines of each file. */
+  async lines(base: string, head: string, paths: string[]): Promise<Record<string, string[]>> {
+    const out: Record<string, string[]> = {};
+    for (const path of paths) {
+      const text = await this.git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text", base, head, "--", `:(literal)${path}`);
+      out[path] = text.split("\n").filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l)).map((l) => l.slice(1));
+    }
+    return out;
+  }
+  tree(commit: string): Promise<string> { return this.git("rev-parse", `${commit}^{tree}`); }
+  /** A commit that puts everything back to how it was before `merged`. */
+  async undo(merged: string, message: string): Promise<string> {
+    return must(["git", ...(await asOwner()), "--git-dir", this.dir, "commit-tree", `${merged}^1^{tree}`, "-p", merged, "-m", message]);
+  }
   /** Every line added in any commit on the way, by file. */
   async addedLines(base: string, head: string, ...paths: string[]): Promise<string[]> {
     const text = await this.git("log", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--text", `${base}..${head}`, ...(paths.length ? ["--", ...paths] : []));

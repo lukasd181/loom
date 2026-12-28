@@ -6,7 +6,7 @@ You are building one ticket in the project in the current folder. Nobody is watc
 2. Write a test for the first thing the ticket asks for. Run it and see it fail for the right reason. Then write the code that makes it pass. Repeat until the ticket is done.
 3. Run these and fix what fails:
 {{CHECKS}}
-4. Commit everything. Leave nothing uncommitted.
+4. {{COMMIT}}
 
 # Rules
 

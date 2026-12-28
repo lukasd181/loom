@@ -32,6 +32,9 @@ function computer(plan: unknown[]) {
   const at = (cwd: string) => (...a: string[]) => { const r = spawnSync(process.execPath, [LOOM, ...a], { cwd, env, encoding: "utf8" }); return { code: r.status, text: r.stdout + r.stderr }; };
   const first = at(root)("try", "app");
   assert.equal(first.code, 0, first.text);
+  // Here the owner merges everything themselves.
+  writeFileSync(p("app", "loom.json"), JSON.stringify({ ...JSON.parse(readFileSync(p("app", "loom.json"), "utf8")), merge: "never" }));
+  execFileSync("git", ["-C", p("app"), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "settings"]);
   return { p, env, loom: at(p("app")), outside: at(root), git: (...a: string[]) => execFileSync("git", ["-C", p("app"), ...a], { encoding: "utf8" }).trim(), ticket: () => readFileSync(p("app", "tickets", "1.md"), "utf8"), calls: () => (existsSync(p("calls")) ? readFileSync(p("calls"), "utf8").trim().split("\n") : []) };
 }
 

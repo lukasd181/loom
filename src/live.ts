@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type Step = "ticket" | "build" | "check" | "hand over";
+export type Step = "ticket" | "build" | "check" | "review" | "hand over";
 export type AgentEvent =
   | { kind: "says"; text: string }
   | { kind: "tool"; id: string; name: string; detail: string }
@@ -17,9 +17,9 @@ export interface Now {
   number: number; title: string; agent: string; step: Step; startedAt: number; stepAt: number;
   round: number; rounds: number; tokens: number; allowed: number; added: number; removed: number;
 }
-export interface Past { number: number; title: string; how: "review" | "owner" | "later"; text: string; at: number }
+export interface Past { number: number; title: string; how: "merged" | "review" | "owner" | "later"; text: string; at: number }
 export interface Board { waiting: { number: number; title: string }[]; needs: { number: number; title: string; where: string }[] }
-export interface State extends Board { project: string; startedAt: number; endedAt?: number; now?: Now; past: Past[] }
+export interface State extends Board { project: string; startedAt: number; endedAt?: number; now?: Now; past: Past[]; release?: { url: string; at: number } }
 
 const place = (home: string, file: string) => join(home, "live", file);
 export const LOG = "loom.log";
@@ -53,6 +53,7 @@ export class Recorder {
     this.note(`${new Date().toTimeString().slice(0, 5)}  #${this.state.now?.number ?? "?"}  ${text}`);
     this.event({ kind: "loom", text });
   }
+  release(url: string): void { this.state.release = { url, at: Date.now() }; this.save(); this.note(`Everything is merged. Ready for main: ${url}`); }
   board(b: Board): void { Object.assign(this.state, b); this.save(); }
 
   begin(number: number, title: string): void {

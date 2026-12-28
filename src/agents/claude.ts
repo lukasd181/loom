@@ -1,5 +1,5 @@
 import type { AgentEvent } from "../live.ts";
-import { run } from "../system.ts";
+import { run, withoutKeys } from "../system.ts";
 import type { Agent, Outcome } from "./index.ts";
 
 interface Tokens { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number }
@@ -19,10 +19,23 @@ const about = (input: Record<string, unknown> = {}): string => {
 };
 
 export const claude: Agent = {
+  id: "claude",
   name: "Claude Code",
-  login: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"],
-  loginHelp: "Run `claude setup-token`, then put CLAUDE_CODE_OAUTH_TOKEN=<the token> in ~/.loom/env",
-  signedIn: async () => (await run(["claude", "auth", "status"], { timeoutMs: 20_000 })).ok,
+  company: "Anthropic",
+  // Not ANTHROPIC_API_KEY: that is paid by use, on top of the subscription.
+  login: ["CLAUDE_CODE_OAUTH_TOKEN"],
+  loginHelp: "Start claude once in a terminal and sign in. With --docker: run claude setup-token, and put CLAUDE_CODE_OAUTH_TOKEN=<the token> in ~/.loom/env",
+  install: { program: "claude", argv: ["npm", "install", "-g", "@anthropic-ai/claude-code"] },
+  signIn: ["claude", "auth", "login"],
+  async check() {
+    const r = await run(["claude", "auth", "status"], { timeoutMs: 20_000, env: withoutKeys(process.env) });
+    if (!r.ok) return process.env.CLAUDE_CODE_OAUTH_TOKEN ? { ok: true } : { ok: false, problem: "not signed in" };
+    const s = parse<{ authMethod?: string; subscriptionType?: string }>(r.out) ?? {};
+    if (/api|console/i.test(s.authMethod ?? "")) return { ok: false, problem: "signed in with an API key, which is paid by use. Loom only uses subscriptions" };
+    return { ok: true, ...(s.subscriptionType === "pro" ? { plan: 20 } : {}) };
+  },
+  models: { strong: "opus", everyday: "sonnet" },
+  commits: true,
   argv: ({ usd, model, contained, out }) => [
     "claude", "--print", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
     "--max-budget-usd", usd.toFixed(2),

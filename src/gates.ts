@@ -56,6 +56,20 @@ export async function inspect(project: Project, config: Config, base: string, he
   return problems;
 }
 
+/** Whether the project still works after a merge. Only needed when the result differs from what was checked before. */
+export async function recheck({ box, project, config, folder }: Omit<Ground, "live">, head: string, acceptance: string[]): Promise<string[]> {
+  const problems: string[] = [];
+  try {
+    await project.checkout(head, folder);
+    for (const command of [config.install, config.test.replace("{files}", acceptance.map(quote).join(" ")), ...config.checks]) {
+      await project.restore(head, folder);
+      const r = await box.run({ work: folder, argv: ["sh", "-c", command], timeoutMs: 15 * 60_000 });
+      if (!r.ok) problems.push(`This fails: ${command}\n\n${tail(`${r.out}\n${r.err}`, 1500)}`);
+    }
+    return problems;
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+}
+
 const newTests = (changes: { status: string; path: string }[], config: Config): string[] =>
   changes.filter((c) => c.status !== "D" && TEST_FILE.test(c.path) && !config.protected.some((rule) => covers(rule, c.path))).map((c) => c.path);
 

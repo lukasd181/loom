@@ -15,9 +15,11 @@ export class Spend {
 
   day(): Usage { return this.read()[today()] ?? { usd: 0, tokens: 0 }; }
   ticket(key: string): Usage { return this.read()[key] ?? { usd: 0, tokens: 0 }; }
-  add(ticket: string, used: Usage): void {
+  /** What one tool used today. */
+  tool(id: string): Usage { return this.read()[`${today()} ${id}`] ?? { usd: 0, tokens: 0 }; }
+  add(ticket: string, used: Usage, tool?: string): void {
     const book = this.read();
-    for (const key of [today(), ticket]) {
+    for (const key of [today(), ticket, ...(tool ? [`${today()} ${tool}`] : [])]) {
       const before = book[key] ?? { usd: 0, tokens: 0 };
       book[key] = { usd: before.usd + used.usd, tokens: before.tokens + used.tokens };
     }

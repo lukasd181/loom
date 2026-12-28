@@ -11,7 +11,7 @@ You write the pass/fail tests for the tickets below. Other agents will build the
 - Each test has to fail on the code as it is now, and would pass on any correct solution.
 - These must still pass with your files in place: {{CHECKS}}
 - Run a test with: `{{TEST}}`
-- Commit your files. Do not push.
+- {{COMMIT}}
 
 # Your report
 

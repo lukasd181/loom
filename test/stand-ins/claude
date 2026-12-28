@@ -3,10 +3,22 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-if (process.argv[2] === "auth") process.exit(0);
+if (process.argv[2] === "--version") process.exit(0);
+if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro" })); process.exit(0); }
 const { PLAN, CALLS, LOOM_OUT } = process.env;
+const asked = readFileSync(0, "utf8");
+if (asked.startsWith("You review the work")) {
+  // PLAN.reviews is a list with what the reviewer says each time. Without it, all is fine.
+  const [said, log] = [`${PLAN}.reviews`, `${CALLS}.reviews`];
+  const n = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0;
+  appendFileSync(log, JSON.stringify({ argv: process.argv.slice(2), prompt: asked }) + "\n");
+  const all = existsSync(said) ? JSON.parse(readFileSync(said, "utf8")) : [{}];
+  const r = all[Math.min(n, all.length - 1)];
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: Boolean(r.error), result: r.error ?? JSON.stringify({ say: "It does what the ticket asks.", findings: [], hold: "", ...r }), total_cost_usd: 0, usage: { input_tokens: 10, output_tokens: 10 } }));
+  process.exit(r.error ? 1 : 0);
+}
 const past = existsSync(CALLS) ? readFileSync(CALLS, "utf8").trim().split("\n").length : 0;
-appendFileSync(CALLS, JSON.stringify({ argv: process.argv.slice(2), prompt: readFileSync(0, "utf8"), env: process.env }) + "\n");
+appendFileSync(CALLS, JSON.stringify({ argv: process.argv.slice(2), prompt: asked, env: process.env }) + "\n");
 const plan = JSON.parse(readFileSync(PLAN, "utf8"));
 const step = plan[Math.min(past, plan.length - 1)];
 const git = (...a) => execFileSync("git", a, { encoding: "utf8" });

@@ -17,9 +17,31 @@ Now you are in a conversation that stays open until you type `/exit`:
 3. Loom shows a plan with tickets. Say what to change, or say where it should go: a new private GitHub repo, or only this computer.
 4. One agent writes a pass/fail test for every ticket. Loom checks that each one fails on the code as it is now.
 5. Loom makes the project and the tickets, and starts building in the background. You can go on talking.
-6. Loom tells you when something is ready. Merge it, and the next ticket starts by itself.
+6. Another agent reviews every ticket. Loom merges safe ones into `develop` and goes on with the next. Risky ones wait for you.
+7. When everything is merged, loom opens a pull request into `main`. Only you merge that.
 
 `/link` works on a repo you already have: pick one from the list, or paste its link. Loom clones it, finds its checks, and asks what should change. It works on a branch called `develop`, which it makes if there is none. `main` is yours. When the repo is still empty, your new project goes in there. Loom asks before it reads a private repo, because the AI tool you connected then sees its code. `/help` shows the other commands.
+
+## Your AI team
+
+The first time, loom looks for the AI tools on your computer (Claude Code and Codex) and asks what you pay for them. Then it divides the work:
+
+- The strongest model plans, writes the tests and reviews. The tool with the most room left builds.
+- The one that built a ticket never reviews it. With tools from two companies, the other company's reviews. With one, a fresh session does.
+- When one is at its limit, another takes over. When all are, loom waits.
+- Loom only uses subscriptions, never an API key that is paid by use.
+
+`/team` shows who does what. `/team codex` adds a tool, `/team codex 20` sets what you pay, `/team codex off` removes it, `/team build codex` puts it on a job, `/team auto` lets loom decide again.
+
+## What waits for you
+
+Loom's program decides this from the changed files, not an agent: logins and access, money, personal data, deleting data, how data is stored, new or changed libraries, changed tests, and how the project is built or checked. It looks for words such as "password" or "price", so it sometimes holds something harmless. The reviewer can hold a ticket too, but it can't let one through.
+
+- After a merge, loom checks `develop` again when it had other changes too, and undoes the merge if something broke.
+- The first ticket loom merges in a project, and every tenth after that, comes with a request to look at it yourself.
+- `/bad 4 the button does nothing` reports a problem with a ticket loom merged. From then on, changes to the same files wait for you.
+- `"merge": "never"` in `loom.json` means you merge everything.
+- `/numbers` shows whether loom saves you time.
 
 ## GitHub
 
@@ -67,8 +89,9 @@ The finished work is a pull request into `develop`. To play it before you merge:
 2. An agent builds it in a copy of the project.
 3. Loom looks at the result without running it: committed, no protected file changed, no test deleted or skipped, no check switched off, nothing that looks like a key.
 4. In a second, clean copy, loom runs the ticket's own pass/fail test and every check. The agent's new tests also have to fail on the old code.
-5. If something is wrong, a new agent gets the list of problems, up to 3 times.
-6. The finished work becomes a branch in your project, with a report. Loom never merges.
+5. A fresh agent that can only read reviews the work.
+6. If something is wrong, an agent gets the list of problems, up to 3 times. From the second time on, that is the strongest model.
+7. The finished work becomes a pull request, or a branch in your folder without GitHub. Loom merges it into `develop` when it is safe. It never merges into `main`.
 
 If an agent has a question or loom gives up, the ticket says `status: needs you` and why. Write your answer in the ticket, set it back to `ready`, and run loom again.
 
@@ -83,9 +106,9 @@ If an agent has a question or loom gives up, the ticket says `status: needs you`
 ## Limits of this stage
 
 - **Without Docker, nothing walls an agent off from your files.** It works in a copy, without your GitHub sign-in or the keys in your terminal, and Claude Code's own "auto" mode blocks risky actions. That is a guard, not a wall.
-- Nobody reviews the work except you.
+- Passing tests and a review don't prove that a screen looks right. An agent that tries it in a real browser comes next.
 - One ticket at a time. A ticket that was cut off starts over.
-- Spending is the tool's own estimate. What an agent used before you stopped it is not counted.
+- Spending is Claude Code's own estimate. Codex reports tokens but no cost, so the daily limit in dollars doesn't cover it. What an agent used before you stopped it is not counted.
 
 `--docker` is written, but only tested with a stand-in.
 

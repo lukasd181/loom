@@ -50,6 +50,9 @@ export function run(argv: string[], { cwd, env, input, timeoutMs, onTimeout, onL
   });
 }
 
+/** The terminal's settings without anything that could be billed by use or open an account. */
+export const withoutKeys = (from: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(from).filter(([k]) => !/TOKEN|SECRET|PASSWORD|API_?KEY|PRIVATE_?KEY|CREDENTIAL/i.test(k)));
+
 export async function must(argv: string[], options?: RunOptions): Promise<string> {
   const r = await run(argv, options);
   if (!r.ok) throw new Stop(`${argv.slice(0, 3).join(" ")} failed: ${(r.err || r.out).trim().slice(-600)}`);

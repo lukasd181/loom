@@ -32,7 +32,7 @@ function place(plan: unknown[], repo: string) {
     p, loom, env,
     calls: () => readFileSync(p("calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { argv: string[]; prompt: string }),
     git: (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8", env }).trim(),
-    db: () => JSON.parse(readFileSync(p("github"), "utf8")) as { made?: string[]; pulls: { base: string; merged_at?: string }[]; issues: { title: string; body: string; state: string; labels: { name: string }[] }[] },
+    db: () => JSON.parse(readFileSync(p("github"), "utf8")) as { made?: string[]; pulls: { base: string; body: string; merged_at?: string }[]; issues: { title: string; body: string; state: string; labels: { name: string }[] }[] },
   };
 }
 const until = (what: () => boolean) => { for (let i = 0; i < 600 && !what(); i++) spawnSync("sleep", ["0.1"]); assert.ok(what(), "took too long"); };
@@ -46,10 +46,11 @@ const ASK = { answer: { say: "That leaves a lot open.", questions: [{ ask: "Who 
 const READY = { answer: { say: "Clear.", questions: [], stack: null, ready: true } };
 const PLAN = { answer: "Here it is:\n" + JSON.stringify({ name: "Greeter!", outcome: "You get greeted.", decisions: ["For you"], assumptions: ["English"], tickets: [ticket("Say hi"), ticket("Say bye", [1])] }) };
 const TESTS = { write: { "acceptance/1.test.ts": HELLO("hi", "Hi"), "acceptance/2.test.ts": HELLO("bye", "Bye"), "src/main.ts": "sneaky\n" }, report: { status: "done", summary: "ok", names: { 1: ["The word is Hi"] } } };
-const BUILD = { write: { "src/main.ts": MAIN, "test/hi.test.ts": HELLO("hi", "Hi") } };
+const BUILD = { write: { "src/main.ts": 'console.log(process.argv[2] === "hi" ? "Hi" : "greeter");\n', "test/hi.test.ts": HELLO("hi", "Hi") } };
+const BUILD2 = { write: { "src/main.ts": MAIN, "test/bye.test.ts": HELLO("bye", "Bye") } };
 
 test("a weak idea is questioned, gets a stack and a plan, and is built after a yes", () => {
-  const w = place([ASK, READY, PLAN, TESTS, BUILD], "me/greeter");
+  const w = place([ASK, READY, PLAN, TESTS, BUILD, BUILD2], "me/greeter");
   const said = w.loom([], ["build me a greeter", "yes", "1"]);
   assert.match(said, /That leaves a lot open[\s\S]*TypeScript on Node[\s\S]*Not Python[\s\S]*1\. Who uses it\?[\s\S]*→ You/, said);
   assert.match(said, /Plan: greeter[\s\S]*What loom assumed[\s\S]*Say hi[\s\S]*Say bye[\s\S]*after 1[\s\S]*private[\s\S]*Building in the background/, said);
@@ -66,21 +67,16 @@ test("a weak idea is questioned, gets a stack and a plan, and is built after a y
   assert.match(inRepo("PLAN.md"), /You get greeted/);
   assert.doesNotMatch(inRepo("src/main.ts"), /sneaky/, "only the tests are taken from the agent that writes them");
 
-  until(() => w.db().issues[0]!.labels[0]?.name === "in review");
-  assert.equal(w.db().pulls[0]!.base, "develop");
-  assert.equal(w.db().issues[1]!.labels[0]!.name, "ready", "ticket 2 waits until ticket 1 is merged");
-  assert.match(w.loom(["stop"], []), /Stopped/);
-
-  // After the owner merges, ticket 1 closes and ticket 2 is next.
-  const db = w.db();
-  db.pulls[0]!.merged_at = "2026-12-28";
-  writeFileSync(w.p("github"), JSON.stringify(db));
-  const branch = w.git("-C", w.p("remote.git"), "for-each-ref", "--format=%(refname)", "refs/heads/ticket");
-  w.git("-C", w.p("remote.git"), "update-ref", "refs/heads/develop", branch);
-  writeFileSync(w.p("plan"), JSON.stringify([{ write: { "src/main.ts": `${MAIN}// 2\n`, "test/bye.test.ts": HELLO("bye", "Bye") } }]));
-  w.loom(["run", "--here", "--repo", "me/greeter"], []);
-  assert.equal(w.db().issues[0]!.state, "closed");
-  assert.notEqual(w.db().issues[1]!.labels[0]!.name, "ready");
+  // Both tickets are safe, so loom merges them one after the other, and then proposes the release. Only the owner merges that.
+  until(() => w.db().pulls.some((p) => p.base === "main"));
+  w.loom(["stop"], []);
+  assert.deepEqual(w.db().issues.map((i) => i.state), ["closed", "closed"]);
+  assert.deepEqual(w.db().pulls.map((p) => p.base), ["develop", "develop", "main"]);
+  assert.match(w.db().pulls[2]!.body, /- \[ \] Say hi \(#1\)\n- \[ \] Say bye \(#2\)/);
+  assert.match(inRepo("src/main.ts"), /Bye/);
+  assert.doesNotMatch(w.git("-C", w.p("remote.git"), "show", "main:src/main.ts"), /Hi/);
+  assert.match(w.loom(["status"], []), /#2 Say bye: merged by loom[\s\S]*Ready for main/);
+  assert.match(w.loom(["--repo", "me/greeter"], ["/numbers", "/bad 1", "/bad 9"]), /2 merged by loom[\s\S]*changes to these files wait for you: src\/main\.ts[\s\S]*one that loom merged/);
 });
 
 test("a repo can be linked: loom clones it, works out its checks, and adds tickets without touching main", () => {
@@ -99,12 +95,14 @@ test("a repo can be linked: loom clones it, works out its checks, and adds ticke
   assert.ok(existsSync(w.p("here", "old", "package.json")), "the owner has a copy too");
   assert.equal(w.git("-C", w.p("remote.git"), "rev-parse", "main"), main);
   assert.match(w.git("-C", w.p("remote.git"), "show", "develop:loom.json"), /npm test/);
-  until(() => w.db().issues[0]!.labels[0]?.name === "in review");
+  until(() => w.db().pulls.some((p) => p.base === "main"));
   w.loom(["stop"], []);
+  assert.equal(w.db().issues[0]!.state, "closed");
+  assert.equal(w.git("-C", w.p("remote.git"), "rev-parse", "main"), main);
 });
 
 test("signing in shows a link and a code, a repo is picked from a list, and the plan made before goes into it", () => {
-  const w = place([ASK, PLAN, TESTS, BUILD], "me/tic");
+  const w = place([ASK, PLAN, TESTS, BUILD, BUILD2], "me/tic");
   const src = w.p("src");
   w.git("init", "-q", "-b", "main", src); writeFileSync(join(src, "README.md"), "mine\n"); w.git("-C", src, "add", "-A"); w.git("-C", src, "commit", "-q", "-m", "first"); w.git("-C", src, "push", "-q", w.p("remote.git"), "main");
   w.git("-C", w.p("remote.git"), "symbolic-ref", "HEAD", "refs/heads/main");
@@ -114,14 +112,14 @@ test("signing in shows a link and a code, a repo is picked from a list, and the 
   const said = w.loom([], ["build me a greeter", "/start", "/link", "1", "yes"]);
   assert.match(said, /https:\/\/github\.com\/login\/device[\s\S]*AB12-CD34[\s\S]*Signed in to GitHub as me[\s\S]*1 {2}me\/tic {2}private {2}2026-12-28[\s\S]*Working on me\/tic[\s\S]*no code yet[\s\S]*yes puts it in me\/tic/, said);
   assert.match(said, /Building in the background/, said);
-  until(() => w.db().issues[0]!.labels[0]?.name === "in review");
+  until(() => w.db().pulls.some((p) => p.base === "main"));
   w.loom(["stop"], []);
   const remote = (...a: string[]) => w.git("-C", w.p("remote.git"), ...a);
   assert.equal(remote("rev-parse", "main"), main, "main is the owner's");
   assert.equal(remote("show", "develop:README.md"), "mine");
 
   // Everything on GitHub is under the owner's name, and loom is not mentioned.
-  assert.deepEqual([...new Set(remote("log", "--format=%an <%ae> %cn", "--all", "--not", "main").split("\n"))], ["Me Myself <7+me@users.noreply.github.com> Me Myself"]);
+  assert.deepEqual([...new Set(remote("log", "--format=%an <%ae> %cn", "--all", "--not", "main").split("\n"))].sort(), ["Me Myself <7+me@users.noreply.github.com> Me Myself", "me <me@example.com> me"]);
   const { issues, pulls, labels } = w.db() as ReturnType<typeof w.db> & { labels: unknown };
   assert.doesNotMatch(JSON.stringify([issues, pulls, labels]) + remote("log", "--format=%B", "--all") + remote("for-each-ref"), /loom/i);
 });
@@ -139,19 +137,15 @@ test("a private repo is only read after a yes, and the idea is kept", () => {
 });
 
 test("without GitHub, everything stays in a folder", () => {
-  const w = place([ASK, PLAN, TESTS, BUILD], "me/none");
+  const w = place([ASK, PLAN, TESTS, BUILD, BUILD2], "me/none");
   const said = w.loom([], ["build me a greeter", "/start", "2"]);
   assert.match(said, /Building in the background/, said);
   assert.equal(w.db().made, undefined);
   const status = (n: number) => readFileSync(w.p("here", "greeter", "tickets", `${n}.md`), "utf8").match(/^status: (.*)$/m)![1];
-  until(() => status(1) === "in review");
+  until(() => status(2) === "done");
   w.loom(["stop"], []);
-  const dir = w.p("here", "greeter");
-  const branch = w.git("-C", dir, "for-each-ref", "--format=%(refname:short)", "refs/heads/ticket");
-  w.git("-C", dir, "merge", "-q", branch);
-  writeFileSync(w.p("plan"), JSON.stringify([{ write: { "test/bye.test.ts": HELLO("bye", "Bye") } }]));
-  w.loom(["run", "--here"], [], dir);
   assert.equal(status(1), "done");
+  assert.match(readFileSync(w.p("here", "greeter", "src", "main.ts"), "utf8"), /Bye/, "the owner's folder has the finished work");
 });
 
 test("tests that prove nothing are not accepted, and nothing is left behind", () => {
@@ -168,6 +162,13 @@ test("a project loom can't start is said, not forced", () => {
   const said = w.loom([], ["build ticketmaster", "/start"]);
   assert.match(said, /can't set up a project like this by itself yet[\s\S]*can't set up/);
   assert.equal(w.calls().length, 1);
+});
+
+test("the team is shown, and a second tool can be added", () => {
+  const w = place([ASK], "me/x");
+  assert.match(w.loom([], ["/team", "/team build codex", "/team gemini"]), /Claude Code \$20 a month[\s\S]*Builds +Claude Code, sonnet[\s\S]*a fresh session[\s\S]*\/team codex[\s\S]*codex is not on your team[\s\S]*does not know "gemini"/);
+  w.env.PATH = `${join(import.meta.dirname, "stand-ins-codex")}:${w.env.PATH}`;
+  assert.match(w.loom([], ["/team codex", "100", "/team build codex", "/team auto"]), /Codex\. What do you pay[\s\S]*Plans and writes the tests +Codex[\s\S]*Builds: Codex[\s\S]*Reviews +Claude Code, opus, never the one that built/);
 });
 
 test("answers from the tool are read as data", () => {

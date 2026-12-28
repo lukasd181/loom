@@ -3,17 +3,17 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, re
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { agentNamed } from "./agents/index.ts";
 import { local, type Box } from "./box.ts";
 import { DEFAULTS, readConfig, type Config } from "./config.ts";
 import { inspectSecrets } from "./gates.ts";
 import { github, type Tracker } from "./github.ts";
 import { testsPrompt, type Plan, type PlanTicket, type Stack, type Starter } from "./lead.ts";
 import { hasTickets, localTickets } from "./local.ts";
-import { quiet } from "./pipeline.ts";
+import { commitRule, quiet } from "./pipeline.ts";
 import { asOwner, Project, readFromBox, workPath } from "./project.ts";
 import { Spend } from "./spend.ts";
 import { Stop, must, run, tail } from "./system.ts";
+import { Crew } from "./team.ts";
 
 const STARTERS = join(import.meta.dirname, "..", "starters");
 const LOGIN = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
@@ -242,8 +242,7 @@ export async function writeTests(home: string, p: Linked, rules: Rules, plan: Pl
   const pkg = JSON.parse((await project.file(base, "package.json")) ?? "{}") as { dependencies?: Record<string, string> };
   const typed = (await project.file(base, "tsconfig.json")) !== null;
   const ext = `${typed ? ".ts" : ".js"}${pkg.dependencies?.react ? "x" : ""}`;
-  const agent = agentNamed(config.agent);
-  const login = agent.login.find((n) => process.env[n]);
+  const crew = new Crew(home);
   const spend = new Spend(home);
   const folder = workPath(home, p.tracker.repo, "tests");
   const [work, out, clean] = [join(folder, "work"), join(folder, "out"), join(folder, "check")];
@@ -251,20 +250,23 @@ export async function writeTests(home: string, p: Linked, rules: Rules, plan: Pl
   const sh = (command: string) => box.run({ work: clean, argv: ["sh", "-c", command], timeoutMs: 15 * 60_000 });
   let problems: string[] = [];
   for (let round = 0; round < 3; round++) {
+    const { agent, model } = crew.first("plan");
+    const login = agent.login.find((n) => process.env[n]);
     say(round ? "fixing the pass/fail tests" : "writing the pass/fail tests");
     rmSync(out, { recursive: true, force: true });
     mkdirSync(out, { recursive: true });
     const usd = Math.min(5, spend.allowance(`${p.tracker.repo}#tests-${Date.now()}`, config.limits));
     const r = await box.run({
-      work, out, secrets: login ? [login] : [], timeoutMs: 30 * 60_000, argv: agent.argv({ usd, model: config.model, contained: box.contained, out }),
+      work, out, secrets: login ? [login] : [], timeoutMs: 30 * 60_000, argv: agent.argv({ usd, ...(model ? { model } : {}), contained: box.contained, out }),
       input: testsPrompt({
-        ext, checks: config.checks, test: config.test, report: join(out, "report.json"), problems,
+        ext, checks: config.checks, test: config.test, report: join(out, "report.json"), problems, commit: commitRule(agent.commits),
         tickets: plan.tickets.map((t, i) => `\n# Ticket ${i + 1}: ${t.title}\n\n${asks(t)}`),
       }),
     });
     const { usage, failure } = agent.read(r);
-    spend.add("planning", usage);
+    spend.add("planning", usage, agent.id);
     if (r.timedOut) throw new Stop(`${agent.name} was still writing the tests after 30 minutes, so it was stopped.`);
+    if (failure?.kind === "limit") { crew.limit(agent.id, failure.message); round--; continue; }
     if (failure) throw new Stop(`${agent.name} could not write the tests: ${failure.message}`);
 
     let names: Record<string, unknown> = {};
@@ -336,7 +338,7 @@ export async function addTickets(home: string, p: Linked, rules: Rules, plan: Pl
       if (!p.onGitHub) throw e;
       const branch = `ticket/tests-${numbers[0]}-${randomBytes(3).toString("hex")}`;
       await project.push(head, branch);
-      pull = await p.tracker.openPull({ title: `Pass/fail tests for ${numbers.length} ticket(s)`, head: branch, base: config.base, body: "These tests decide when the tickets are done. Merge this first." });
+      pull = (await p.tracker.openPull({ title: `Pass/fail tests for ${numbers.length} ticket(s)`, head: branch, base: config.base, body: "These tests decide when the tickets are done. Merge this first." })).text;
     }
   }
   for (const n of numbers) await p.tracker.move(await p.tracker.ticket(n), "ready");

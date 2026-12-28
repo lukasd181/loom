@@ -5,12 +5,14 @@ import { Stop } from "./system.ts";
 export interface Config {
   /** Branch that tickets start from and go into. */
   base: string;
-  /** Name of the tool that builds. One of src/agents. */
+  /** Name of the tool that builds in this project. "auto" leaves it to the owner's team. */
   agent: string;
   model?: string;
   install: string;
   /** All of these have to pass. */
   checks: string[];
+  /** "safe": loom merges what isn't risky into the base branch. "never": the owner merges everything. */
+  merge: "safe" | "never";
   /** Runs the test files named in {files}. */
   test: string;
   /** Files an agent may not touch. A name ending in / covers the whole folder. */
@@ -20,9 +22,10 @@ export interface Config {
 
 export const DEFAULTS: Config = {
   base: "develop",
-  agent: "claude",
+  agent: "auto",
   install: "npm ci --no-audit --no-fund",
   checks: ["npm run check"],
+  merge: "safe",
   test: "node --test {files}",
   protected: ["acceptance/", ".github/", ".husky/", "loom.json", "tsconfig.json"],
   limits: { fixRounds: 3, minutesPerRun: 45, usdPerTicket: 10, usdPerDay: 30 },
@@ -39,6 +42,7 @@ export function readConfig(text: string): Config {
   const config: Config = { ...DEFAULTS, ...given, limits: { ...DEFAULTS.limits, ...given.limits } };
   // These hold the tests, the checks and the rules, so a project can add to the list but not shorten it.
   config.protected = [...new Set([...DEFAULTS.protected, ...(given.protected ?? [])])];
+  if (config.merge !== "safe" && config.merge !== "never") throw new Stop('"merge" in loom.json is "safe" or "never".');
   if (!config.checks.length) throw new Stop("loom.json needs at least one check.");
   if (!config.test.includes("{files}")) throw new Stop('"test" in loom.json has to contain {files}.');
   for (const [name, value] of Object.entries(config.limits)) {

@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LABELS, waitsFor, type State, type Ticket, type Tracker } from "./github.ts";
+import { asOwner } from "./project.ts";
 import { Stop, run } from "./system.ts";
 
 const STATUS = /^status:[ \t]*(.*)$/m;
@@ -61,7 +62,18 @@ export function localTickets(dir: string): Tracker {
     async openPull({ body, head, base }) {
       const report = join("tickets", `${head.split("/")[1]}.result.md`);
       writeFileSync(join(dir, report), `${body}\n`);
-      return `branch ${head}\n       See it:   git diff ${base}...${head}\n       Report:   ${report}\n       Keep it:  git merge ${head}`;
+      return { id: head, text: `branch ${head}\n       See it:   git diff ${base}...${head}\n       Report:   ${report}\n       Keep it:  git merge ${head}` };
     },
+    async close({ number }) { writeFileSync(file(number), read(number).replace(STATUS, "status: done")); },
+    async checks() { return "none"; },
+    async merge({ id }, _, base) {
+      // The owner's folder moves along, so only when they are on that branch and have nothing unsaved in it.
+      const git = async (...a: string[]) => run(["git", ...(await asOwner(dir)), "-C", dir, ...a]);
+      if ((await git("branch", "--show-current")).out.trim() !== base || (await git("status", "--porcelain")).out.trim()) return null;
+      if (!(await git("merge", "-q", "--no-ff", "--no-edit", id)).ok) { await git("merge", "--abort"); return null; }
+      return (await git("rev-parse", "HEAD")).out.trim();
+    },
+    async undo(merged) { const r = await run(["git", ...(await asOwner(dir)), "-C", dir, "revert", "--no-edit", "-m", "1", merged]); if (!r.ok) throw new Stop(`The merge ${merged.slice(0, 10)} could not be undone. Undo it with: git revert -m 1 ${merged.slice(0, 10)}`); },
+    async release() { return null; },
   };
 }
