@@ -1,0 +1,15 @@
+{
+  "name": "loom",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Turns approved tickets into checked pull requests, with any coding agent.",
+  "type": "module",
+  "bin": { "loom": "bin/loom" },
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": { "@types/node": "24.19.5", "typescript": "7.1.2" }
+}

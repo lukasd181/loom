@@ -1,0 +1,15 @@
+#!/usr/bin/env node
+// Stands in for Docker: runs the command here, with only what the real container would be given.
+import { spawnSync } from "node:child_process";
+import { dirname } from "node:path";
+const a = process.argv.slice(2);
+if (a[0] !== "run") process.exit(0);
+const all = (flag) => a.filter((_, i) => a[i - 1] === flag);
+const at = Object.fromEntries(all("--volume").map((v) => v.split(":").reverse()));
+const env = Object.fromEntries(all("--env").map((e) => (e.includes("=") ? [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)] : [e, process.env[e]])));
+const command = a.slice(a.indexOf("loom-box:1") + 1);
+const r = spawnSync(command[0], command.slice(1), {
+  cwd: at["/work"], stdio: "inherit",
+  env: { ...env, PATH: `${dirname(process.argv[1])}:${process.env.PATH}`, PLAN: process.env.PLAN, CALLS: process.env.CALLS, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /proxy|_CERT|_CA_|npm_config/i.test(k))), ...(at["/loom"] ? { LOOM_OUT: at["/loom"] } : {}) },
+});
+process.exit(r.status ?? 1);

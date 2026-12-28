@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+// Stands in for GitHub's API. GITHUB is a JSON file with the issues.
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+const a = process.argv.slice(2);
+if (a[0] === "--version") process.exit(0);
+const db = JSON.parse(readFileSync(process.env.GITHUB, "utf8"));
+if (a[0] === "auth") {
+  if (a[1] === "login") { console.error("! First copy your one-time code: AB12-CD34\nOpen this URL to continue in your web browser: https://github.com/login/device"); await new Promise((r) => setTimeout(r, 300)); }
+  if (a[1] === "login" || a[1] === "logout") { db.signedOut = a[1] === "logout"; writeFileSync(process.env.GITHUB, JSON.stringify(db)); process.exit(0); }
+  if (db.signedOut) process.exit(1);
+  console.log("  - Token scopes: 'repo', 'workflow'"); process.exit(0);
+}
+if (db.signedOut) { console.error("To get started with GitHub CLI, please run:  gh auth login"); process.exit(4); }
+if (a.includes("user")) { console.log(a.includes("--jq") ? "me" : JSON.stringify({ login: "me", id: 7, name: "Me Myself" })); process.exit(0); }
+if (a[1]?.startsWith("user/repos")) { console.log(JSON.stringify(db.list ?? [])); process.exit(0); }
+if (a[0] === "repo") { db.made = a.slice(2); writeFileSync(process.env.GITHUB, JSON.stringify(db)); process.exit(0); }
+const method = a[a.indexOf("--method") + 1];
+const path = a.find((x) => x.startsWith("repos/")).replace(/^repos\/me\/[\w-]+/, "");
+const body = a.includes("--input") ? JSON.parse(readFileSync(0, "utf8")) : null;
+const save = () => { const t = `${process.env.GITHUB}.${process.pid}`; writeFileSync(t, JSON.stringify(db)); renameSync(t, process.env.GITHUB); };
+const say = (x) => { if (method !== "GET") save(); console.log(JSON.stringify(x)); };
+const issue = db.issues.find((i) => path.startsWith(`/issues/${i.number}`));
+if (path.startsWith("/labels")) say(method === "GET" ? db.labels : (db.labels.push(body), body));
+else if (path === "") { if (!db.made) process.exit(1); say({ default_branch: "main", permissions: { push: true }, private: db.private }); }
+else if (path.startsWith("/branches")) say(execFileSync("git", ["-C", join(dirname(process.env.GITHUB), "remote.git"), "for-each-ref", "--format=%(refname:short)", "refs/heads"], { encoding: "utf8" }).split("\n").filter(Boolean).map((name) => ({ name })));
+else if (path.startsWith("/git/trees/")) say({ tree: execFileSync("git", ["-C", join(dirname(process.env.GITHUB), "remote.git"), "ls-tree", "--name-only", path.slice(11)], { encoding: "utf8" }).split("\n").filter(Boolean).map((p) => ({ path: p })) });
+else if (path === "/rulesets") process.exit(1); // as on a private repo without GitHub Pro
+else if (path === "/issues") { const i = { number: db.issues.length + 1, state: "open", html_url: "", said: [], comments: [], ...body, labels: (body.labels ?? []).map((name) => ({ name })) }; db.issues.push(i); say(i); }
+else if (path.startsWith("/pulls?")) say(db.pulls.filter((p) => p.merged_at));
+else if (path === "/pulls") { db.pulls.push({ ...body, head: { ref: body.head } }); say({ html_url: "https://github.com/me/app/pull/2" }); }
+else if (path.startsWith("/issues?")) { const want = new URLSearchParams(path.split("?")[1]).get("labels"); say(db.issues.filter((i) => i.state === "open" && i.labels.some((l) => l.name === want))); }
+else if (path.endsWith("/labels")) { issue.labels = body.labels.map((name) => ({ name })); say(issue.labels); }
+else if (path.includes("/comments")) { if (body) issue.said.push(body.body); say(body ?? issue.comments); }
+else if (issue) { if (method === "PATCH") Object.assign(issue, body); say(issue); }
+else { console.error(`unexpected: ${method} ${path}`); process.exit(1); }

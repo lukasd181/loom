@@ -1,0 +1,1 @@
+{ "test": "npx vitest run {files}", "protected": ["vite.config.ts"], "limits": { "usdPerTicket": 5, "usdPerDay": 10 } }
