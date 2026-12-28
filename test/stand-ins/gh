@@ -22,27 +22,40 @@ const body = a.includes("--input") ? JSON.parse(readFileSync(0, "utf8")) : null;
 const save = () => { const t = `${process.env.GITHUB}.${process.pid}`; writeFileSync(t, JSON.stringify(db)); renameSync(t, process.env.GITHUB); };
 const say = (x) => { if (method !== "GET") save(); console.log(JSON.stringify(x)); };
 const git = (...x) => execFileSync("git", ["-C", join(dirname(process.env.GITHUB), "remote.git"), ...x], { encoding: "utf8" }).trim();
+const info = (p, i) => ({ ...p, number: 1001 + i, html_url: `https://github.com/me/app/pull/${1001 + i}`, state: p.merged_at || p.closed ? "closed" : "open", merged_at: p.merged_at ?? null, updated_at: String((db.talk ?? []).length), base: { ref: p.base }, head: { ref: p.head.ref ?? p.head, sha: "HEAD" }, user: { login: "me" } });
 const issue = db.issues.find((i) => path.startsWith(`/issues/${i.number}`));
 if (path.startsWith("/labels")) say(method === "GET" ? db.labels : (db.labels.push(body), body));
 else if (path === "") { if (!db.made) process.exit(1); say({ default_branch: "main", permissions: { push: true }, private: db.private }); }
 else if (path.startsWith("/branches")) say(execFileSync("git", ["-C", join(dirname(process.env.GITHUB), "remote.git"), "for-each-ref", "--format=%(refname:short)", "refs/heads"], { encoding: "utf8" }).split("\n").filter(Boolean).map((name) => ({ name })));
 else if (path.startsWith("/git/trees/")) say({ tree: execFileSync("git", ["-C", join(dirname(process.env.GITHUB), "remote.git"), "ls-tree", "--name-only", path.slice(11)], { encoding: "utf8" }).split("\n").filter(Boolean).map((p) => ({ path: p })) });
 else if (path === "/rulesets") process.exit(1); // as on a private repo without GitHub Pro
+else if (path.startsWith("/issues/comments?")) say((db.talk ?? []).map((c) => ({ ...c, issue_url: `x/issues/${c.on}` })));
+else if (path.startsWith("/pulls/comments?")) say([]);
+else if (/^\/pulls\/\d+\/reviews/.test(path)) say((db.reviews ?? []).filter((c) => c.on === Number(path.split("/")[2])));
+else if (/^\/pulls\/\d+\/comments/.test(path)) say((db.lines ?? []).filter((c) => c.on === Number(path.split("/")[2])));
+else if (path.endsWith("/reactions")) { (db.eyes ??= []).push(Number(path.split("/")[3])); say({}); }
+else if (/^\/issues\/\d+\/comments/.test(path) && Number(path.split("/")[2]) > 1000) { // a pull request: number 1000 + its place
+  const on = Number(path.split("/")[2]);
+  if (body) (db.talk ??= []).push({ id: 900 + db.talk.length, on, body: body.body, user: { login: "me" }, author_association: "OWNER", created_at: new Date().toISOString() });
+  say(body ?? (db.talk ?? []).filter((c) => c.on === on));
+}
 else if (path === "/issues") { const i = { number: db.issues.length + 1, state: "open", html_url: "", said: [], comments: [], ...body, labels: (body.labels ?? []).map((name) => ({ name })) }; db.issues.push(i); say(i); }
+else if (path.startsWith("/pulls?state=all")) say(db.pulls.map(info));
+else if (path.startsWith("/pulls?state=open&sort")) say(db.pulls.map(info).filter((p) => p.state === "open"));
 else if (path.startsWith("/pulls?state=open")) say(db.pulls.filter((p) => !p.merged_at && p.base === new URLSearchParams(path.split("?")[1]).get("base")));
 else if (path.startsWith("/pulls?")) say(db.pulls.filter((p) => p.merged_at));
 else if (path.endsWith("/check-runs?per_page=100")) say({ check_runs: [{ status: "completed", conclusion: db.ci ?? "success" }] });
 else if (path.startsWith("/commits/")) say({ commit: { tree: { sha: git("rev-parse", `${path.slice(9)}^{tree}`) } } });
 else if (path.endsWith("/merge")) {
-  const p = db.pulls[Number(path.split("/")[2]) - 1];
+  const p = db.pulls[(Number(path.split("/")[2]) - 1) % 1000];
   const base = git("rev-parse", p.base);
   const tree = git("merge-tree", "--write-tree", base, body.sha).split("\n")[0];
   const sha = git("-c", "user.name=me", "-c", "user.email=me@example.com", "commit-tree", tree, "-p", base, "-m", p.title);
   git("update-ref", `refs/heads/${p.base}`, sha);
   p.merged_at = "now"; say({ sha });
 }
-else if (path === "/pulls") { db.pulls.push({ ...body, head: { ref: body.head } }); say({ number: db.pulls.length, html_url: `https://github.com/me/app/pull/${db.pulls.length}` }); }
-else if (path.startsWith("/issues?")) { const want = new URLSearchParams(path.split("?")[1]).get("labels"); say(db.issues.filter((i) => i.state === "open" && i.labels.some((l) => l.name === want))); }
+else if (path === "/pulls") { db.pulls.push({ ...body, head: { ref: body.head } }); say({ number: 1000 + db.pulls.length, html_url: `https://github.com/me/app/pull/${1000 + db.pulls.length}` }); }
+else if (path.startsWith("/issues?")) { const want = new URLSearchParams(path.split("?")[1]).get("labels"); say(db.issues.filter((i) => i.state === "open" && (!want || i.labels.some((l) => l.name === want)))); }
 else if (path.endsWith("/labels")) { issue.labels = body.labels.map((name) => ({ name })); say(issue.labels); }
 else if (path.includes("/comments")) { if (body) issue.said.push(body.body); say(body ?? issue.comments); }
 else if (issue) { if (method === "PATCH") Object.assign(issue, body); say(issue); }

@@ -19,7 +19,7 @@ export interface Now {
 }
 export interface Past { number: number; title: string; how: "merged" | "review" | "owner" | "later"; text: string; at: number }
 export interface Board { waiting: { number: number; title: string }[]; needs: { number: number; title: string; where: string }[] }
-export interface State extends Board { project: string; startedAt: number; endedAt?: number; now?: Now; past: Past[]; release?: { url: string; at: number } }
+export interface State extends Board { project: string; startedAt: number; endedAt?: number; now?: Now; past: Past[]; release?: { url: string; at: number }; news?: { text: string; at: number }[] }
 
 const place = (home: string, file: string) => join(home, "live", file);
 export const LOG = "loom.log";
@@ -53,6 +53,8 @@ export class Recorder {
     this.note(`${new Date().toTimeString().slice(0, 5)}  #${this.state.now?.number ?? "?"}  ${text}`);
     this.event({ kind: "loom", text });
   }
+  /** Something that happened on GitHub. */
+  tell(text: string): void { this.state.news = [...(this.state.news ?? []), { text, at: Date.now() }].slice(-20); this.save(); this.note(text); }
   release(url: string): void { this.state.release = { url, at: Date.now() }; this.save(); this.note(`Everything is merged. Ready for main: ${url}`); }
   board(b: Board): void { Object.assign(this.state, b); this.save(); }
 

@@ -8,7 +8,7 @@ import type { Box, BoxRun } from "../src/box.ts";
 import type { State, Ticket, Tracker } from "../src/github.ts";
 import { waitsFor } from "../src/github.ts";
 import { Recorder } from "../src/live.ts";
-import { buildTicket } from "../src/pipeline.ts";
+import { buildTicket, reworkTicket } from "../src/pipeline.ts";
 import { run, Stop } from "../src/system.ts";
 
 export interface Step { write?: Record<string, string | null>; uncommitted?: boolean; rewrite?: boolean; hang?: boolean; leak?: string; report?: unknown; error?: string; subtype?: string; usd?: number }
@@ -61,6 +61,7 @@ export function world({ plan = [{ write: GOOD }] as Step[], config = {}, files =
   const moves: State[] = [];
   const comments: string[] = [];
   const closed: number[] = [];
+  const replies: string[] = [];
   const pulls: { title: string; body: string; head: string; base: string }[] = [];
   const tickets = new Map<number, Ticket>();
   const ticket = (number: number, more: Partial<Ticket> = {}) => tickets.set(number, { number, title: "Make x 2", body, url: "", comments: [], waitsFor: waitsFor(more.body ?? body), labels: ["ready"], open: true, ...more });
@@ -74,6 +75,10 @@ export function world({ plan = [{ write: GOOD }] as Step[], config = {}, files =
     async comment(_, text) { comments.push(text); },
     async create() { return 8; },
     async tidy() {},
+    async recent() { return null; },
+    async feedback() { return []; },
+    async reply(_, text) { replies.push(text); },
+    async overview() { return ""; },
     async openPull(p) { pulls.push(p); return { id: p.head, text: "https://github.com/me/app/pull/1" }; },
     async close() { closed.push(7); },
     async checks() { if (offline) throw new Stop("GitHub is down"); return "none"; },
@@ -88,8 +93,9 @@ export function world({ plan = [{ write: GOOD }] as Step[], config = {}, files =
     async release() { return null; },
   };
   return {
-    path, git, put, remote, boxes, moves, comments, closed, pulls, ticket,
+    path, git, put, remote, boxes, moves, comments, closed, replies, pulls, ticket,
     build: () => buildTicket({ tracker, box, home: path("home"), url: path("remote.git"), live: new Recorder(path("home"), "p", false) }, 7),
+    rework: (...said: string[]) => reworkTicket({ tracker, box, home: path("home"), url: path("remote.git"), live: new Recorder(path("home"), "p", false) }, { ticket: 7, pull: { id: "1", text: "https://github.com/me/app/pull/1" }, branch: pulls[0]!.head, said, until: "2026-12-28T20:00:00Z" }),
     calls: (): Call[] => (existsSync(path("calls")) ? readFileSync(path("calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Call) : []),
     reviews: () => (existsSync(path("calls.reviews")) ? readFileSync(path("calls.reviews"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Call) : []),
     codex: () => (existsSync(path("codex.calls")) ? readFileSync(path("codex.calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Call) : []),

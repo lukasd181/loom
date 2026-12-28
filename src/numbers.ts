@@ -3,8 +3,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type Fact = { at: number; repo: string } & (
-  | { kind: "planned"; numbers: number[]; ideaAt: number; minutes: number }
+  | { kind: "planned"; numbers: number[]; ideaAt: number; minutes: number; /** The issue it came from. */ from?: number }
   | { kind: "ticket"; number: number; title: string; how: "merged" | "review" | "owner"; by: string; reviewer: string; rounds: number; tokens: number; startedAt: number; files: string[] }
+  | { kind: "changed"; number: number }
   | { kind: "bad"; number: number }
   | { kind: "release"; url: string }
 );
@@ -51,6 +52,7 @@ export function summary(all: Fact[]): string {
     `Right the first time: ${Math.round((first / tickets.length) * 100)}%`,
     ...(lead.length ? [`From idea to merged: ${span(middle(lead))} (the middle one)`] : []),
     ...(planned ? [`Your time in loom: ${(plans.reduce((n, p) => n + p.minutes, 0) / planned).toFixed(1)} min for each ticket (estimated, without the time you spend on GitHub)`] : []),
+    `Changed after your comments: ${all.filter((f) => f.kind === "changed").length} times`,
     `Problems you found after loom merged: ${all.filter((f) => f.kind === "bad").length}`,
   ].join("\n");
 }

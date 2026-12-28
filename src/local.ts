@@ -59,6 +59,10 @@ export function localTickets(dir: string): Tracker {
         if (status(text) === LABELS.review[0] && new RegExp(`^ticket/${n}-`, "m").test(merged)) writeFileSync(file(n), text.replace(STATUS, "status: done"));
       }
     },
+    async recent() { return null; },
+    async feedback() { return []; },
+    async reply() {},
+    async overview() { return hasTickets(dir) ? numbers().sort((a, b) => a - b).map((n) => `- ${n} ${ticket(n).title} [${status(read(n))}]`).join("\n") : "No tickets."; },
     async openPull({ body, head, base }) {
       const report = join("tickets", `${head.split("/")[1]}.result.md`);
       writeFileSync(join(dir, report), `${body}\n`);

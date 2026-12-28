@@ -43,6 +43,15 @@ Loom's program decides this from the changed files, not an agent: logins and acc
 - `"merge": "never"` in `loom.json` means you merge everything.
 - `/numbers` shows whether loom saves you time.
 
+## What loom sees on GitHub
+
+It looks about every 30 seconds while it builds, and about every minute while you talk to it.
+
+- **You write on a ticket's pull request:** loom changes that same pull request, or answers when it was a question. It hears only you, in the conversation, on a line of code, or in a review. A 👀 shows that it heard you. It finishes the ticket it is working on first.
+- **You close a ticket's pull request without merging:** the ticket goes to `needs you`, and loom asks what should be different.
+- **You merge the release, or a new issue appears:** loom tells you. It never builds a new issue by itself. `/issue 12` plans one.
+- **You ask loom something:** it reads the open issues, pull requests, checks and latest comments first. `/github` shows you the same. What strangers write in a public repo is left out.
+
 ## GitHub
 
 Loom asks for GitHub only when something needs it, or when you type `/login`. It shows a link and a short code, and you approve on GitHub's page. GitHub's own tool `gh` does this and keeps the sign-in in your Mac's Keychain. If `gh` is missing, loom offers to install it.

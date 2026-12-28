@@ -9,7 +9,8 @@ import { readConfig } from "./config.ts";
 import { github, LABELS, type Tracker } from "./github.ts";
 import { hasTickets, localTickets } from "./local.ts";
 import { readLog, readState, Recorder, type Board } from "./live.ts";
-import { buildTicket, type Factory } from "./pipeline.ts";
+import { notice } from "./notice.ts";
+import { buildTicket, reworkTicket, type Factory } from "./pipeline.ts";
 import { Numbers } from "./numbers.ts";
 import { Project, workPath } from "./project.ts";
 import { Spend } from "./spend.ts";
@@ -93,11 +94,19 @@ async function runTickets({ tracker, url }: Here, box: Box, only: number | undef
   if (!box.contained) live.note("Running directly on this computer, not in Docker. Agents work in a copy, but nothing walls them off from your files.\n");
   await tracker.prepare();
   live.board(await boardOf(tracker));
-  const build = async (n: number) => {
+  let looking = false;
+  const look = async () => {
+    if (looking) return;
+    looking = true;
+    try { for (const text of await notice(HOME, tracker)) { live.tell(text); tellOwner(text); } } finally { looking = false; }
+  };
+  const build = async (n: number, work_: () => Promise<"merged" | "review" | "owner" | "later"> = () => buildTicket(factory, n)) => {
+    // GitHub is watched while an agent works, too. A failed look is tried again.
+    const eyes = setInterval(() => void look().catch(() => {}), 30_000);
     // The Mac stays awake while something is being built, not while loom waits.
     const awake = process.platform === "darwin" ? spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }).on("error", () => {}) : null;
     let how;
-    try { how = await buildTicket(factory, n); } finally { awake?.kill(); }
+    try { how = await work_(); } finally { awake?.kill(); clearInterval(eyes); }
     live.board(await boardOf(tracker)); if (how === "review" || how === "owner") tellOwner(how === "review" ? `Ticket ${n} is ready for you to look at.` : `Ticket ${n} needs you.`);
     return how;
   };
@@ -106,8 +115,14 @@ async function runTickets({ tracker, url }: Here, box: Box, only: number | undef
   for (;;) {
     const later = new Set<number>();
     let putBack = false;
-    await tracker.tidy();
+    await look();
     for (;;) {
+      // What the owner wrote comes before new tickets, because they are waiting for it.
+      const [said] = await tracker.feedback();
+      if (said) {
+        if ((await build(said.ticket, () => reworkTicket(factory, said))) === "later") { putBack = true; break; }
+        continue;
+      }
       // Only one loom runs at a time, so a ticket still "in progress" was cut off and starts over.
       const next = (await tracker.waiting("ready", "working")).find((n) => !later.has(n));
       if (next === undefined) break;
@@ -116,6 +131,7 @@ async function runTickets({ tracker, url }: Here, box: Box, only: number | undef
       changed = true;
       if ((await build(next)) === "later") { later.add(next); putBack = true; }
     }
+    if (changed) await look(); // closes what is finished now
     if (changed && !(await tracker.waiting("ready", "working", "review", "owner")).length) {
       // Nothing is open any more: what is on develop can go to main. Only the owner merges that.
       changed = false;

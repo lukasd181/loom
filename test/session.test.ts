@@ -164,6 +164,20 @@ test("a project loom can't start is said, not forced", () => {
   assert.equal(w.calls().length, 1);
 });
 
+test("loom looks at GitHub before it answers, and plans an issue that is there already", () => {
+  const w = place([ASK, PLAN, { write: { "acceptance/1.test.ts": HELLO("hi", "Hi"), "acceptance/2.test.ts": HELLO("bye", "Bye") } }, BUILD, BUILD2], "me/old");
+  execFileSync("cp", ["-r", join(import.meta.dirname, "..", "starters", "cli"), w.p("src")]);
+  w.git("init", "-q", "-b", "develop", w.p("src")); w.git("-C", w.p("src"), "add", "-A"); w.git("-C", w.p("src"), "commit", "-q", "-m", "old"); w.git("-C", w.p("src"), "push", "-q", w.p("remote.git"), "develop", "develop:main");
+  w.git("-C", w.p("remote.git"), "symbolic-ref", "HEAD", "refs/heads/main");
+  writeFileSync(w.p("github"), JSON.stringify({ ...w.db(), made: ["old"], issues: [{ number: 1, title: "Greet people", body: "In a friendly way.", state: "open", labels: [], said: [], comments: [], html_url: "", user: { login: "me" } }] }));
+  const said = w.loom(["--repo", "me/old"], ["/github", "/issue 1", "/start", "yes"]);
+  assert.match(said, /#1 Greet people \[no label\] by me[\s\S]*Tickets #2, #3/, said);
+  assert.match(w.calls()[0]!.prompt, /What is on GitHub right now[\s\S]*#1 Greet people[\s\S]*Plan my issue #1: Greet people\n\nIn a friendly way\./);
+  until(() => w.db().pulls.some((p) => p.base === "main"));
+  w.loom(["stop"], []);
+  assert.deepEqual(w.db().issues.map((i) => i.state), ["closed", "closed", "closed"], "the issue closes with its tickets");
+});
+
 test("the team is shown, and a second tool can be added", () => {
   const w = place([ASK], "me/x");
   assert.match(w.loom([], ["/team", "/team build codex", "/team gemini"]), /Claude Code \$20 a month[\s\S]*Builds +Claude Code, sonnet[\s\S]*a fresh session[\s\S]*\/team codex[\s\S]*codex is not on your team[\s\S]*does not know "gemini"/);

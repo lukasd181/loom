@@ -11,10 +11,15 @@ export const LABELS = {
 export type State = keyof typeof LABELS;
 // Invisible on GitHub. It tells these comments from the ones the owner writes, since both are under the owner's name.
 const MARK = "<!-- automatic -->";
+const ours = (body: string | null): boolean => (body ?? "").includes("<!-- automatic");
 
 export interface Ticket { number: number; title: string; body: string; url: string; comments: string[]; waitsFor: number[]; labels: string[]; open: boolean }
 /** `id` is for loom, `text` for people: a link, or how to look at a branch. */
 export interface Pull { id: string; text: string }
+export interface Found { number: number; title: string; labels: string[]; by: string; byLoom: boolean }
+export interface FoundPull { number: number; head: string; base: string; open: boolean; merged: boolean }
+/** What the owner wrote about a pull request and loom hasn't dealt with yet. `until` is the time of the last one. */
+export interface Feedback { ticket: number; pull: Pull; branch: string; said: string[]; until: string }
 export interface Tracker {
   repo: string;
   prepare(): Promise<void>;
@@ -25,8 +30,15 @@ export interface Tracker {
   comment(ticket: Ticket, text: string): Promise<void>;
   /** A new ticket, not yet marked as ready. Returns its number. */
   create(title: string, body: string): Promise<number>;
-  /** Closes tickets whose work the owner has merged, so that the ones waiting for them can start. */
+  /** Marks tickets as done whose branch the owner has merged by hand. */
   tidy(): Promise<void>;
+  /** Open issues and the latest pull requests, or null when there is no GitHub. */
+  recent(): Promise<{ issues: Found[]; pulls: FoundPull[] } | null>;
+  feedback(): Promise<Feedback[]>;
+  /** Answers in the pull request, and marks what the owner wrote as dealt with. */
+  reply(to: Feedback, text: string): Promise<void>;
+  /** What is going on in the project right now, for people and for the lead. */
+  overview(): Promise<string>;
   openPull(p: { title: string; body: string; head: string; base: string }): Promise<Pull>;
   close(ticket: Ticket): Promise<void>;
   /** The checks GitHub runs on a commit. "none" when there are none. */
@@ -39,8 +51,9 @@ export interface Tracker {
   release(base: string, body: string): Promise<string | null>;
 }
 
-interface Issue { number: number; title: string; body: string | null; state: string; html_url: string; labels: { name: string }[]; pull_request?: unknown }
-interface Comment { body: string; author_association: string; user: { login: string } }
+interface Issue { user?: { login: string }; author_association?: string; number: number; title: string; body: string | null; state: string; html_url: string; labels: { name: string }[]; pull_request?: unknown }
+interface Comment { id?: number; body: string | null; author_association: string; user: { login: string }; created_at?: string; submitted_at?: string; path?: string; line?: number | null; diff_hunk?: string; issue_url?: string; pull_request_url?: string }
+interface PullInfo { number: number; title: string; html_url: string; state: string; merged_at: string | null; updated_at: string; draft?: boolean; head: { ref: string; sha: string }; base: { ref: string }; user: { login: string } }
 
 export const waitsFor = (body: string): number[] =>
   [...(body.match(/^[\s>*_-]*waits for\b.*$/gim) ?? []).join(" ").matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
@@ -53,6 +66,11 @@ export function github(repo: string): Tracker {
     if (!r.ok) throw new Stop(`GitHub refused ${method} ${path || "the repo"}: ${(r.err || r.out).trim().slice(-300)}`);
     return (r.out ? JSON.parse(r.out) : null) as T;
   };
+  let me: string | null = null;
+  const whoAmI = async () => (me ??= (await run(["gh", "api", "user", "--jq", ".login"])).out.trim());
+  const looked = new Map<number, string>(); // pull requests without anything new, by when they last changed
+  const trusted = (who: string | undefined) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(who ?? "");
+  const short = (text: string | null, most = 300) => (text ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/\s+/g, " ").trim().slice(0, most);
   return {
     repo,
     async prepare() {
@@ -64,9 +82,9 @@ export function github(repo: string): Tracker {
       if (issue.pull_request) throw new Stop(`#${number} is a pull request, not a ticket.`);
       // Only people who can change the repo may instruct an agent.
       const comments = (await api<Comment[]>(`/issues/${number}/comments?per_page=100`))
-        .filter((c) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.author_association) && !c.body.includes(MARK))
+        .filter((c) => trusted(c.author_association) && !ours(c.body))
         .map((c) => `${c.user.login}: ${c.body}`);
-      const body = issue.body ?? "";
+      const body = (issue.body ?? "").replace(MARK, "").trimEnd();
       return { number, title: issue.title, body, url: issue.html_url, comments, waitsFor: waitsFor(body), labels: issue.labels.map((l) => l.name), open: issue.state === "open" };
     },
     async waiting(...states) {
@@ -79,12 +97,56 @@ export function github(repo: string): Tracker {
       await api(`/issues/${ticket.number}/labels`, "PUT", { labels: [...now.labels.map((l) => l.name).filter((l) => !ours.has(l)), LABELS[to][0]] });
     },
     async comment(ticket, text) { await api(`/issues/${ticket.number}/comments`, "POST", { body: `${text}\n\n${MARK}` }); },
-    async create(title, body) { return (await api<Issue>("/issues", "POST", { title, body })).number; },
-    async tidy() {
-      const open = (await api<Issue[]>(`/issues?state=open&per_page=100&labels=${encodeURIComponent(LABELS.review[0])}`)).filter((i) => !i.pull_request);
-      if (!open.length) return;
-      const merged = (await api<{ merged_at: string | null; head: { ref: string } }[]>("/pulls?state=closed&sort=updated&direction=desc&per_page=100")).filter((p) => p.merged_at);
-      for (const { number } of open) if (merged.some((p) => p.head.ref.startsWith(`ticket/${number}-`))) await api(`/issues/${number}`, "PATCH", { state: "closed" });
+    async create(title, body) { return (await api<Issue>("/issues", "POST", { title, body: `${body}\n\n${MARK}` })).number; },
+    async tidy() {},
+    async recent() {
+      const [issues, pulls] = await Promise.all([api<Issue[]>("/issues?state=open&per_page=100"), api<PullInfo[]>("/pulls?state=all&sort=updated&direction=desc&per_page=50")]);
+      return {
+        issues: issues.filter((i) => !i.pull_request).map((i) => ({ number: i.number, title: short(i.title, 120), labels: i.labels.map((l) => l.name), by: i.user?.login ?? "someone", byLoom: ours(i.body) })),
+        pulls: pulls.map((p) => ({ number: p.number, head: p.head.ref, base: p.base.ref, open: p.state === "open", merged: Boolean(p.merged_at) })),
+      };
+    },
+    async feedback() {
+      const open = (await api<PullInfo[]>("/pulls?state=open&sort=updated&direction=desc&per_page=50")).filter((p) => /^ticket\/\d+-/.test(p.head.ref) && looked.get(p.number) !== p.updated_at);
+      const found: Feedback[] = [];
+      for (const p of open) {
+        const [talk, lines, reviews] = await Promise.all([api<Comment[]>(`/issues/${p.number}/comments?per_page=100`), api<Comment[]>(`/pulls/${p.number}/comments?per_page=100`), api<Comment[]>(`/pulls/${p.number}/reviews?per_page=100`)]);
+        const who = await whoAmI();
+        const mine = [...talk, ...lines, ...reviews].filter((c) => c.user.login === who).map((c) => ({ ...c, at: c.created_at ?? c.submitted_at ?? "" }));
+        const heard = mine.map((c) => c.body?.match(/<!-- automatic heard:(\S+) -->/)?.[1] ?? "").sort().at(-1) ?? "";
+        const fresh = mine.filter((c) => c.at > heard && c.body?.trim() && !ours(c.body)).sort((a, b) => (a.at < b.at ? -1 : 1));
+        if (!fresh.length) { looked.set(p.number, p.updated_at); continue; }
+        found.push({
+          ticket: Number(p.head.ref.match(/\d+/)![0]), pull: { id: String(p.number), text: p.html_url }, branch: p.head.ref, until: fresh.at(-1)!.at,
+          said: fresh.map((c) => `${c.path ? `About ${c.path}${c.line ? `, line ${c.line}` : ""}:\n${(c.diff_hunk ?? "").split("\n").slice(-6).map((l) => `    ${l}`).join("\n")}\n\n` : ""}${c.body!.trim()}`),
+        });
+        // Shows on GitHub, also on a phone, that it was heard. Not important enough to stop for.
+        for (const c of talk.filter((t) => fresh.some((x) => x.id === t.id))) await api(`/issues/comments/${c.id}/reactions`, "POST", { content: "eyes" }).catch(() => {});
+      }
+      return found;
+    },
+    async reply({ pull, until }, text) { await api(`/issues/${pull.id}/comments`, "POST", { body: `${text}\n\n<!-- automatic heard:${until} -->` }); },
+    async overview() {
+      const [issues, pulls, talk, lines] = await Promise.all([
+        api<Issue[]>("/issues?state=open&per_page=50&sort=updated"), api<PullInfo[]>("/pulls?state=all&sort=updated&direction=desc&per_page=20"),
+        api<Comment[]>("/issues/comments?sort=updated&direction=desc&per_page=15"), api<Comment[]>("/pulls/comments?sort=updated&direction=desc&per_page=10"),
+      ]);
+      const open = pulls.filter((p) => p.state === "open").slice(0, 8);
+      const checks = await Promise.all(open.map(async (p) => {
+        const { check_runs: runs } = await api<{ check_runs: { name?: string; status: string; conclusion: string | null }[] }>(`/commits/${p.head.sha}/check-runs?per_page=100`);
+        const bad = runs.filter((r) => r.status === "completed" && !["success", "neutral", "skipped"].includes(r.conclusion ?? ""));
+        return !runs.length ? "no checks" : bad.length ? `checks fail: ${bad.map((r) => r.name ?? "?").join(", ")}` : runs.some((r) => r.status !== "completed") ? "checks still run" : "checks pass";
+      }));
+      const list = (title: string, all: string[]) => `${title}\n${all.length ? all.map((x) => `- ${x}`).join("\n") : "- none"}`;
+      const tickets = issues.filter((i) => !i.pull_request);
+      const said = [...talk, ...lines].filter((c) => !ours(c.body)).slice(0, 12);
+      return [
+        list("Open issues", tickets.map((i) => `#${i.number} ${short(i.title, 120)} [${i.labels.map((l) => l.name).join(", ") || "no label"}] by ${i.user?.login ?? "someone"}`)),
+        list("Open pull requests", open.map((p, i) => `#${p.number} ${short(p.title, 120)}: ${p.head.ref} into ${p.base.ref}, ${p.draft ? "draft, " : ""}${checks[i]}`)),
+        list("Finished lately", pulls.filter((p) => p.state !== "open").slice(0, 8).map((p) => `#${p.number} ${short(p.title, 120)}: ${p.merged_at ? `merged into ${p.base.ref}` : "closed without merging"}`)),
+        // What strangers write in a public repo never reaches the lead.
+        list("Latest comments", said.map((c) => `on #${(c.issue_url ?? c.pull_request_url ?? "").split("/").at(-1)} by ${c.user.login}: ${trusted(c.author_association) ? short(c.body) : "(text left out, because they are not part of this project)"}`)),
+      ].join("\n\n");
     },
     async openPull(p) { const { html_url: text, number } = await api<{ html_url: string; number: number }>("/pulls", "POST", p); return { id: String(number), text }; },
     async close(ticket) {

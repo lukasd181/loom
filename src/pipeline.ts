@@ -6,7 +6,7 @@ import type { Agent, Usage } from "./agents/index.ts";
 import type { Box } from "./box.ts";
 import { readConfig, type Config } from "./config.ts";
 import { inspect, recheck, verify, type Check } from "./gates.ts";
-import type { Ticket, Tracker } from "./github.ts";
+import type { Feedback, Ticket, Tracker } from "./github.ts";
 import type { Recorder } from "./live.ts";
 import { Numbers } from "./numbers.ts";
 import { Project, readFromBox, workPath } from "./project.ts";
@@ -17,7 +17,7 @@ import { Later, NeedsOwner, Stop, tail } from "./system.ts";
 import { Crew } from "./team.ts";
 
 export interface Factory { tracker: Tracker; box: Box; home: string; url: string; live: Recorder }
-interface Report { status: "done" | "blocked"; summary: string; question: string; notChecked: string[] }
+interface Report { status: "done" | "blocked" | "answer"; reply: string; summary: string; question: string; notChecked: string[] }
 
 const PROMPT = readFileSync(join(import.meta.dirname, "..", "prompts", "build.md"), "utf8");
 const words = (x: unknown): string => (typeof x === "string" ? x.trim() : "");
@@ -28,14 +28,14 @@ export const quiet = (text: string): string => text.replace(/[@#](?=\w)/g, "$&\u
 export function readReport(text: string | null): Report | null {
   try {
     const r = JSON.parse(text ?? "") as Record<string, unknown>;
-    if (r.status !== "done" && r.status !== "blocked") return null;
-    return { status: r.status, summary: words(r.summary), question: words(r.question), notChecked: Array.isArray(r.notChecked) ? r.notChecked.map(words).filter(Boolean) : [] };
+    if (r.status !== "done" && r.status !== "blocked" && r.status !== "answer") return null;
+    return { status: r.status, reply: words(r.reply), summary: words(r.summary), question: words(r.question), notChecked: Array.isArray(r.notChecked) ? r.notChecked.map(words).filter(Boolean) : [] };
   } catch { return null; }
 }
 
 export const commitRule = (commits: boolean): string => (commits ? "Commit everything. Leave nothing uncommitted." : "Leave your changes in the folder and remove anything that doesn't belong. They are committed for you, so don't use git to commit.");
 
-export function promptFor(ticket: Ticket, config: Config, acceptance: string[], report: string, problems: string[], commits = true): string {
+export function promptFor(ticket: Ticket, config: Config, acceptance: string[], report: string, problems: string[], commits = true, said: string[] = []): string {
   const rules = Object.entries({
     CHECKS: [config.test.replace("{files}", acceptance.join(" ")), ...config.checks].map((c) => `   - \`${c}\``).join("\n"),
     ACCEPTANCE: acceptance.join("`, `"),
@@ -47,6 +47,11 @@ export function promptFor(ticket: Ticket, config: Config, acceptance: string[], 
     rules,
     `\n# Ticket ${ticket.number}: ${ticket.title}\n\n${ticket.body}`,
     ...(ticket.comments.length ? [`\n# What the owner added\n\n${ticket.comments.join("\n\n")}`] : []),
+    ...(said.length ? [
+      "\n# What the owner wrote about this pull request\n\nThe ticket is built already, and that work is on this branch. The owner looked at it and wrote:",
+      ...said.map((x) => `\n---\n${x}\n---`),
+      "\nDo what they ask and nothing else. When they want something different from what the ticket says, they are right. Add or change a test for it. When they only ask something, change nothing and write this report instead:\n\n    { \"status\": \"answer\", \"reply\": \"Your answer, in 1 to 5 plain sentences\" }",
+    ] : []),
     ...(problems.length ? [
       "\n# Earlier work\n\nSomeone already worked on this ticket, and their commits are on this branch. It is not ready. Look at what is there, then fix the cause of every point below.",
       ...problems.map((p, i) => `\n## Problem ${i + 1}\n\n${p}`),
@@ -61,7 +66,7 @@ function loginFor(agent: Agent, box: Box): string[] {
   return [name];
 }
 
-interface Done { how: "merged" | "review"; text: string; by: string; reviewer: string; rounds: number; tokens: number; files: string[] }
+interface Done { how: "merged" | "review"; text: string; by: string; reviewer: string; rounds: number; tokens: number; files: string[]; reply?: string }
 
 /** Builds one ticket. Whatever happens, its label on GitHub says where it ended up. */
 export async function buildTicket(f: Factory, number: number): Promise<"merged" | "review" | "owner" | "later"> {
@@ -96,7 +101,34 @@ export async function buildTicket(f: Factory, number: number): Promise<"merged" 
   }
 }
 
-async function work(f: Factory, ticket: Ticket): Promise<Done> {
+/** Deals with what the owner wrote about a pull request. The ticket keeps its label, so a stop here never builds it twice. */
+export async function reworkTicket(f: Factory, said: Feedback): Promise<"review" | "owner" | "later"> {
+  const ticket = await f.tracker.ticket(said.ticket);
+  f.live.begin(ticket.number, ticket.title);
+  f.live.say(`working on your comment: ${said.said.at(-1)!.split("\n").at(-1)!.slice(0, 100)}`);
+  try {
+    const { text, reply = "" } = await work(f, ticket, said);
+    await f.tracker.reply(said, reply);
+    f.live.say(`answered your comment: ${text}`);
+    f.live.finish("review", text);
+    new Numbers(f.home).add({ kind: "changed", repo: f.tracker.repo, number: ticket.number });
+    return "review";
+  } catch (e) {
+    if (e instanceof Later || e instanceof Stop) {
+      f.live.finish("later", e.message);
+      if (e instanceof Stop) throw e;
+      f.live.say(`put back for later: ${e.message}`);
+      return "later";
+    }
+    const why = e instanceof NeedsOwner ? e.message : `Something went wrong: ${(e as Error).message}`;
+    await f.tracker.reply(said, `This did not work, and the pull request is as it was.\n\n${quiet(why)}`);
+    f.live.say(`needs you: ${why.split("\n")[0]}`);
+    f.live.finish("owner", why);
+    return "owner";
+  }
+}
+
+async function work(f: Factory, ticket: Ticket, again?: Feedback): Promise<Done> {
   const { repo } = f.tracker;
   const say = (text: string) => f.live.say(text);
   const project = new Project(workPath(f.home, repo, "repo.git"), f.url);
@@ -108,10 +140,14 @@ async function work(f: Factory, ticket: Ticket): Promise<Done> {
   const text = await project.file(first, "loom.json");
   if (text === null) throw new Stop(`${repo} has no loom.json.`);
   const config = readConfig(text);
-  const base = await project.commit(config.base);
-  if (!base) throw new Stop(`${repo} has no branch called ${config.base}.`);
+  const tip = await project.commit(config.base);
+  if (!tip) throw new Stop(`${repo} has no branch called ${config.base}.`);
+  const from = again ? await project.commit(again.branch) : tip;
+  if (!from) throw new NeedsOwner(`The branch ${again!.branch} is gone.`);
+  // Work on a pull request is judged as a whole, from where its branch began.
+  const base = again ? await project.git("merge-base", tip, from) : tip;
 
-  for (const other of ticket.waitsFor) if ((await f.tracker.ticket(other)).open) throw new Later(`it waits for ticket ${other}`);
+  if (!again) for (const other of ticket.waitsFor) if ((await f.tracker.ticket(other)).open) throw new Later(`it waits for ticket ${other}`);
   const acceptance = (await project.files(base, "acceptance")).filter((p) => new RegExp(`^acceptance/${ticket.number}[.-].*test\\.[cm]?[jt]sx?$|^acceptance/${ticket.number}/.*\\.test\\.[cm]?[jt]sx?$`).test(p));
   if (!acceptance.length && (await project.git("for-each-ref", "--format=%(refname)", "refs/remote/ticket/")).includes("/ticket/tests-")) throw new Later(`its pass/fail test is not on ${config.base} yet. Merge the pull request with the tests`);
   if (!acceptance.length) throw new NeedsOwner(`This ticket has no pass/fail test. Add one on ${config.base}, named like acceptance/${ticket.number}.test.ts.`);
@@ -119,11 +155,11 @@ async function work(f: Factory, ticket: Ticket): Promise<Done> {
   await f.box.prepare();
   const crew = new Crew(f.home);
   const wanted = config.agent === "auto" ? {} : { wanted: config.agent };
-  const key = `${repo}#${ticket.number}`;
+  const key = `${repo}#${ticket.number}${again ? ` ${again.until}` : ""}`;
   const spend = new Spend(f.home);
   const folder = workPath(f.home, repo, `ticket-${ticket.number}`);
   const [mine, out, clean, reading] = [join(folder, "work"), join(folder, "out"), join(folder, "check"), join(folder, "review")];
-  await project.checkout(base, mine, "work");
+  await project.checkout(from, mine, "work");
 
   const used: Usage = { usd: 0, tokens: 0 };
   const rounds = config.limits.fixRounds;
@@ -138,7 +174,7 @@ async function work(f: Factory, ticket: Ticket): Promise<Done> {
 
     const most = spend.allowance(key, config.limits);
     f.live.step("build", { agent: agent.name, round: round + 1, rounds: rounds + 1, allowed: most });
-    const input = promptFor(ticket, config, acceptance, `${f.box.contained ? "$LOOM_OUT" : out}/report.json`, problems, agent.commits);
+    const input = promptFor(ticket, config, acceptance, `${f.box.contained ? "$LOOM_OUT" : out}/report.json`, problems, agent.commits, again?.said);
     f.live.prompt(input);
     const result = await f.box.run({
       work: mine, out, secrets: loginFor(agent, f.box), timeoutMs: config.limits.minutesPerRun * 60_000,
@@ -178,6 +214,10 @@ async function work(f: Factory, ticket: Ticket): Promise<Done> {
     const head = packed.ok ? await project.receive(join(out, "work.bundle"), ticket.number, base) : null;
     if (!head) { problems = ["The work could not be read from Git. Make sure it is committed on the current branch."]; continue; }
 
+    if (again && report && head === from && readFromBox(join(out, "left")) === "") {
+      return { how: "review", text: `${again.pull.text}\nAnswered your question`, by: agent.name, reviewer: "", rounds: round + 1, tokens: used.tokens, files: [], reply: quiet(report.reply || report.summary) };
+    }
+
     f.live.step("check");
     const diff = await project.diff(base, head);
     f.live.diff(diff);
@@ -198,7 +238,7 @@ async function work(f: Factory, ticket: Ticket): Promise<Done> {
     try {
       await project.checkout(head, reading);
       say("a fresh agent reviews it");
-      seen = await review({ box: f.box, home: f.home, folder: reading }, { ticket, diff, wrote: agent.id, key });
+      seen = await review({ box: f.box, home: f.home, folder: reading }, { ticket: again ? { ...ticket, body: `${ticket.body}\n\n**The owner asked for this later, and it comes before the rest:**\n\n${again.said.join("\n\n")}` } : ticket, diff, wrote: agent.id, key });
     } catch (e) {
       // Good work isn't thrown away because nobody can review it now. It waits for the owner instead.
       if (!(e instanceof Later || e instanceof Stop)) throw e;
@@ -219,6 +259,11 @@ async function work(f: Factory, ticket: Ticket): Promise<Done> {
     say("handing over the work");
     f.live.step("hand over");
     const title = `${ticket.title} (#${ticket.number})`;
+    if (again) {
+      await project.push(await project.seal(from, head, `Changes after review (#${ticket.number})`), again.branch);
+      const reply = [quiet(report!.summary), ...(seen ? [`Checked again: ${checks.length} checks pass. Review by ${seen.by}: ${quiet(seen.say)}`] : []), ...(holds.length ? [`This is still yours to decide, because of: ${holds.join("; ")}.`] : [])].join("\n\n");
+      return { how: "review", text: `${again.pull.text}\nChanged after your comment`, by: agent.name, reviewer: seen?.by ?? "", rounds: round + 1, tokens: used.tokens, files: [], reply };
+    }
     const sealed = await project.seal(base, head, title);
     const branch = `ticket/${ticket.number}-${randomBytes(3).toString("hex")}`;
     await project.push(sealed, branch);

@@ -36,7 +36,7 @@ test("reads which tickets a ticket waits for", () => {
 });
 
 test("reads a report, and nothing that only looks like one", () => {
-  assert.deepEqual(readReport('{"status":"done","summary":" ok ","notChecked":["a",1]}'), { status: "done", summary: "ok", question: "", notChecked: ["a"] });
+  assert.deepEqual(readReport('{"status":"done","summary":" ok ","notChecked":["a",1]}'), { status: "done", summary: "ok", reply: "", question: "", notChecked: ["a"] });
   for (const bad of [null, "", "done", '{"status":"perfect"}', "null"]) assert.equal(readReport(bad), null);
   assert.ok(!/@you|#12|<!--/.test(quiet("@you closes #12 <!-- loom -->")));
 });
