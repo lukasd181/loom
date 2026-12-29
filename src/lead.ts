@@ -9,7 +9,7 @@ export interface Turn { who: "owner" | "loom"; text: string }
 export interface Question { ask: string; suggest: string; why: string }
 export type Starter = "web" | "cli";
 export interface Stack { use: Starter | "other"; name: string; why: string; others: { name: string; why: string }[] }
-export interface Reply { say: string; questions: Question[]; stack: Stack | null; ready: boolean }
+export interface Reply { say: string; questions: Question[]; stack: Stack | null; ready: boolean; /** The owner only asked something, so nothing about the idea changes. */ aside: boolean }
 export interface PlanTicket { title: string; why: string; doneWhen: string[]; notIncluded: string[]; askIf: string[]; waitsFor: number[] }
 export interface Plan { name: string; outcome: string; decisions: string[]; assumptions: string[]; tickets: PlanTicket[] }
 
@@ -25,7 +25,7 @@ export function readReply(text: string): Reply | null {
   const stack: Stack | null = s && typeof s === "object" && words(s.name)
     ? { use: s.use === "web" || s.use === "cli" ? s.use : "other", name: words(s.name), why: words(s.why), others: each(s.others).map((o) => ({ name: words(o.name), why: words(o.why) })).filter((o) => o.name) } : null;
   return {
-    say: words(r.say), stack, ready: r.ready === true,
+    say: words(r.say), stack, ready: r.ready === true, aside: r.aside === true,
     questions: each(r.questions).map((q) => ({ ask: words(q.ask), suggest: words(q.suggest), why: words(q.why) })).filter((q) => q.ask).slice(0, 6),
   };
 }
