@@ -133,7 +133,8 @@ test("a private repo is only read after a yes, and the idea is kept", () => {
   const said = w.loom([], ["build me a greeter", "yes", "https://github.com/me/old", "n", "https://github.com/me/old", "y", "/logout", "y", "/exit"]);
   assert.match(said, /me\/old is private[\s\S]*Not linked[\s\S]*me\/old is private[\s\S]*Your idea is kept[\s\S]*Plan: greeter[\s\S]*as issues on me\/old[\s\S]*Signed out me/, said);
   assert.match(w.calls().at(-1)!.prompt, /build me a greeter[\s\S]*my existing project me\/old/);
-  assert.match(w.loom([], ["/plan"]), /Your plan is still here[\s\S]*Say bye/);
+  const later = w.loom([], ["/resume", "y"]);
+  assert.match(later, /Not finished yet: "build me a greeter"[\s\S]*To go on with it: \/resume/);
 });
 
 test("without GitHub, everything stays in a folder", () => {
@@ -176,6 +177,30 @@ test("loom looks at GitHub before it answers, and plans an issue that is there a
   until(() => w.db().pulls.some((p) => p.base === "main"));
   w.loom(["stop"], []);
   assert.deepEqual(w.db().issues.map((i) => i.state), ["closed", "closed", "closed"], "the issue closes with its tickets");
+});
+
+const ASIDE = { answer: { say: "Through Claude Code on this computer.", questions: [], stack: null, ready: true, aside: true } };
+
+test("an old idea is offered but never picked up by itself, and a question only gets an answer", () => {
+  const w = place([ASK, READY, PLAN, ASIDE, ASIDE, { answer: { ...READY.answer, say: "Hm." } }], "me/x");
+  assert.match(w.loom([], ["build me a greeter", "yes", "why two tickets?"]), /Plan: greeter[\s\S]*Through Claude Code on this computer\.[\s\S]*Your plan is still here/);
+
+  const said = w.loom([], ["how did you connect to my claude?", "start", "and who are you?"]);
+  assert.match(said, /Not finished yet: "build me a greeter"[\s\S]*Through Claude Code[\s\S]*Tell loom your idea first\. Or go on with an old one: \/resume/);
+  assert.doesNotMatch(said, /Plan:|tickets/, "even when the tool says that everything is clear");
+  assert.doesNotMatch(w.calls()[4]!.prompt, /greeter/, "the old idea is not even mentioned to the tool");
+
+  const back = w.loom([], ["/resume 2"]);
+  assert.match(back, /Back to: build me a greeter[\s\S]*Plan: greeter[\s\S]*Where should it go/);
+});
+
+test("several ideas are kept, and a conversation from an older loom too", () => {
+  const w = place([ASK, ASK, READY], "me/x");
+  mkdirSync(w.p("home", ".loom"), { recursive: true });
+  writeFileSync(w.p("home", ".loom", "talk.json"), JSON.stringify({ turns: [{ who: "owner", text: "tic tac toe" }, { who: "loom", text: "Who plays?" }], stack: null }));
+  assert.match(w.loom([], ["build me a greeter", "/new", "a bill splitter", "/resume", "2", "how did you connect to my claude?"]), /Not finished yet: "tic tac toe"[\s\S]*1 {2}build me a greeter\n +2 {2}tic tac toe[\s\S]*Back to: tic tac toe[\s\S]*Who plays\?/);
+  assert.equal(w.calls().length, 3, "no plan out of the blue, even when the tool says that everything is clear");
+  assert.match(w.loom([], []), /"tic tac toe" and 2 more/);
 });
 
 test("the team is shown, and a second tool can be added", () => {

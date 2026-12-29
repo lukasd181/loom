@@ -22,6 +22,8 @@ Now you are in a conversation that stays open until you type `/exit`:
 
 `/link` works on a repo you already have: pick one from the list, or paste its link. Loom clones it, finds its checks, and asks what should change. It works on a branch called `develop`, which it makes if there is none. `main` is yours. When the repo is still empty, your new project goes in there. Loom asks before it reads a private repo, because the AI tool you connected then sees its code. `/help` shows the other commands.
 
+Loom keeps ideas that you haven't built yet. It never goes on with one by itself: `/resume` brings one back, `/new` starts another.
+
 ## Your AI team
 
 The first time, loom looks for the AI tools on your computer (Claude Code and Codex) and asks what you pay for them. Then it divides the work:
